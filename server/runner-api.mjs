@@ -1,6 +1,13 @@
 import { execFile } from "node:child_process";
 import { readUsage } from "./usage.mjs";
 import { Projects } from "./projects.mjs";
+import { repositoryCatalog, repositoryContext } from "./repository-context.mjs";
+import {
+  connectionStatus,
+  discoverRepositories,
+  beginConnection,
+  connectionJob,
+} from "./connections.mjs";
 export async function driver(command, input) {
   if (!Array.isArray(command) || !command.length)
     throw Error("Browser driver is not configured");
@@ -29,9 +36,26 @@ export async function driver(command, input) {
     child.stdin.end(JSON.stringify(input));
   });
 }
-export async function runnerAction(config, store, action, args) {
+export async function runnerAction(config, store, action, args, options = {}) {
   const projects = new Projects(config, store);
   switch (action) {
+    case "repository-catalog":
+      return repositoryCatalog(config, store);
+    case "repository-context":
+      return repositoryContext(config, store, args.project);
+    case "connections":
+      return {
+        ...(await connectionStatus(config)),
+        jobs: (store.get("connection-recent") || []).map((id) =>
+          connectionJob(store, id),
+        ),
+      };
+    case "github-repositories":
+      return discoverRepositories(args.owner);
+    case "connect-repository":
+      return beginConnection(config, store, args, options.onConnectionsChanged);
+    case "connection-status":
+      return connectionJob(store, args.id);
     case "usage": {
       const selected = args.taskId ? store.task(args.taskId) : null;
       const native = selected

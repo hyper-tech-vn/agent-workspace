@@ -581,7 +581,14 @@ wss.on("connection", (socket, req) => {
           projects: Array.isArray(message.projects)
             ? message.projects
                 .filter((p) => p && /^[a-z0-9][a-z0-9-]{0,63}$/.test(p.id))
-                .slice(0, 30)
+                .slice(0, 200)
+                .map((p) => ({
+                  id: p.id,
+                  name: String(p.name || p.id).slice(0, 100),
+                  deploy: p.deploy === true,
+                  empty: p.empty === true,
+                  readOnly: p.readOnly === true,
+                }))
             : [],
           browser: message.browser === true,
           isolationDomain:
@@ -612,11 +619,24 @@ wss.on("connection", (socket, req) => {
       const runner = socket.runner;
       if (message.type === "profile") {
         runner.inventory = publicInventory(message.inventory);
+        if (Array.isArray(message.projects))
+          runner.projects = message.projects
+            .filter((p) => p && /^[a-z0-9][a-z0-9-]{0,63}$/.test(p.id))
+            .slice(0, 200)
+            .map((p) => ({
+              id: p.id,
+              name: String(p.name || p.id).slice(0, 100),
+              deploy: p.deploy === true,
+              empty: p.empty === true,
+              readOnly: p.readOnly === true,
+            }));
         const known = store.get("runners") || [];
         store.set(
           "runners",
           known.map((r) =>
-            r.id === runner.id ? { ...r, inventory: runner.inventory } : r,
+            r.id === runner.id
+              ? { ...r, inventory: runner.inventory, projects: runner.projects }
+              : r,
           ),
         );
         notify();

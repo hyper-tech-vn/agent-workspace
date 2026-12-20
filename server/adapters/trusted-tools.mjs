@@ -9,12 +9,16 @@ const scoped = new Set([
   "git_apply",
   "publish_artifact",
   "deploy_status",
+  "repository_catalog",
+  "repository_context",
+  "repository_read",
+  "repository_workspace",
 ]);
 export function preapprovedTaskTool(name, task) {
   if (name === "deploy_start")
     return task.deploy === true && task.mode === "workspace-write";
   if (
-    ["git_plan", "git_apply"].includes(name) &&
+    ["git_plan", "git_apply", "repository_workspace"].includes(name) &&
     task.mode !== "workspace-write"
   )
     return false;

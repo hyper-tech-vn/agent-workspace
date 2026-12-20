@@ -525,3 +525,10 @@ dialog input {
 .provider-profile strong {
   overflow-wrap: anywhere;
 }
+
+.repository-choices { display: grid; gap: .6rem; margin-block: 1rem; }
+.repository-choice { display: flex; align-items: flex-start; gap: .7rem; overflow-wrap: anywhere; }
+.repository-choice input { flex: 0 0 auto; margin-top: .25rem; }
+.repository-choice small { display: block; opacity: .7; }
+.panel-toolbar input[aria-label="Folder on runner"] { flex: 1 1 16rem; min-width: 0; }
+.panel-body p, .panel-body small { overflow-wrap: anywhere; }

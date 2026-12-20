@@ -19,6 +19,8 @@ import { ProfileSync, closeProfileReaders } from "./provider-profile.mjs";
 import { sharedSkills } from "./shared-skills.mjs";
 import { acquireRunnerLock } from "./runner-lock.mjs";
 import { runnerAction } from "./runner-api.mjs";
+import { Projects } from "./projects.mjs";
+import { loadConnections, mergeConnections } from "./connections.mjs";
 process.umask(0o077);
 const exec = promisify(execFile),
   args = process.argv.slice(2),
@@ -85,7 +87,22 @@ else {
   await writeFile(configPath, JSON.stringify(config), { mode: 0o600 });
 }
 config = { ...config, legacyCwd: cwd };
+config.connectionsFile = join(state, "connections.json");
+config.connectionDirectory = join(state, "repositories");
+config.projects = mergeConnections(
+  config.projects,
+  await loadConnections(config),
+);
 const effectiveConfig = join(state, "effective-config.json");
+function publicProjects() {
+  return (config.projects || []).map((p) => ({
+    id: p.id,
+    name: p.name || p.id,
+    deploy: Boolean(p.deploy),
+    empty: p.empty === true,
+    readOnly: p.readOnly === true,
+  }));
+}
 const nextConfig = effectiveConfig + "." + randomUUID() + ".tmp";
 await writeFile(nextConfig, JSON.stringify(config), { mode: 0o600 });
 await rename(nextConfig, effectiveConfig);
@@ -109,10 +126,24 @@ const available = Object.entries(providers)
   }));
 const profiles = new ProfileSync();
 let profileTimer;
-async function refreshBindings() {
+let bindingRefresh = Promise.resolve();
+function refreshBindings() {
+  const next = bindingRefresh.then(refreshConfigBindings);
+  bindingRefresh = next.catch(() => {});
+  return next;
+}
+async function refreshConfigBindings() {
   const latest = JSON.parse(await readFile(configPath, "utf8"));
   const roots = latest.sharedSkillRoots;
   const servers = latest.sharedMcp;
+  const nextProjects = mergeConnections(
+    latest.projects,
+    await loadConnections({
+      ...config,
+      connectionRoots: latest.connectionRoots,
+    }),
+  );
+  new Projects({ ...config, projects: nextProjects }, store);
   if (
     (roots !== undefined &&
       (!Array.isArray(roots) ||
@@ -126,14 +157,33 @@ async function refreshBindings() {
   )
     throw Error("Invalid local shared skill/tool configuration");
   const changed =
-    JSON.stringify([config.sharedSkillRoots, config.sharedMcp]) !==
-    JSON.stringify([roots, servers]);
+    JSON.stringify([
+      config.sharedSkillRoots,
+      config.sharedMcp,
+      config.projects,
+      config.connectionRoots,
+    ]) !==
+    JSON.stringify([roots, servers, nextProjects, latest.connectionRoots]);
   if (!changed) return;
-  const next = { ...config, sharedSkillRoots: roots, sharedMcp: servers };
+  const next = {
+    ...config,
+    sharedSkillRoots: roots,
+    sharedMcp: servers,
+    projects: nextProjects,
+    connectionRoots: latest.connectionRoots,
+  };
   const temporary = effectiveConfig + "." + randomUUID() + ".tmp";
   await writeFile(temporary, JSON.stringify(next), { mode: 0o600 });
   await rename(temporary, effectiveConfig);
   config = next;
+}
+async function publishProjects() {
+  await refreshBindings();
+  send({
+    type: "profile",
+    inventory: profiles.snapshot,
+    projects: publicProjects(),
+  });
 }
 async function syncProfile() {
   if (!socket?.paired || stopped) return;
@@ -159,7 +209,7 @@ async function syncProfile() {
       profile.skills.status = "partial";
     if (shared.errors || shared.truncated) profile.skills.status = "partial";
   }
-  send({ type: "profile", inventory: snapshot });
+  send({ type: "profile", inventory: snapshot, projects: publicProjects() });
   return snapshot;
 }
 const isolationDomain = createHash("sha256")
@@ -393,10 +443,17 @@ async function recover() {
 }
 async function control(message) {
   try {
+    await refreshBindings();
     const result =
       message.action === "profile"
         ? await syncProfile()
-        : await runnerAction(config, store, message.action, message.args || {});
+        : await runnerAction(
+            config,
+            store,
+            message.action,
+            message.args || {},
+            { onConnectionsChanged: publishProjects },
+          );
     const token = store.get("hub:" + hub.origin)?.token;
     const url = new URL("/runner/control-result", hub);
     url.searchParams.set("id", message.id);
@@ -436,11 +493,7 @@ function connect() {
       ...identity,
       providers: available,
       inventory: profiles.snapshot,
-      projects: (config.projects || []).map((p) => ({
-        id: p.id,
-        name: p.name || p.id,
-        deploy: Boolean(p.deploy),
-      })),
+      projects: publicProjects(),
       browser: Boolean(config.browserCommand),
       isolationDomain,
       token: store.get("hub:" + hub.origin)?.token,

@@ -45,8 +45,19 @@ export class Projects {
     this.store = store;
     this.root = resolve(config.workspaces);
     this.projects = config.projects || [];
+    if (
+      !Array.isArray(this.projects) ||
+      this.projects.length > 200 ||
+      new Set(this.projects.map((p) => p.id)).size !== this.projects.length
+    )
+      throw Error("Invalid trusted repository catalog");
     for (const p of this.projects)
-      if (!idPattern.test(p.id) || !isAbsolute(p.path))
+      if (
+        !idPattern.test(p.id) ||
+        !isAbsolute(p.path) ||
+        (p.baseBranch !== undefined &&
+          !/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}$/.test(p.baseBranch))
+      )
         throw Error("Invalid trusted project configuration");
   }
   project(id) {
@@ -56,6 +67,25 @@ export class Projects {
   }
   async initialize(id) {
     const p = this.project(id);
+    if (p.kind === "folder") {
+      if (await git(p.path, ["rev-parse", "--show-toplevel"]).catch(() => ""))
+        throw Error(
+          "Folder now belongs to Git. Reconnect its repository root before continuing; existing files were preserved.",
+        );
+      await mkdir(this.root, { recursive: true, mode: 0o700 });
+      this.root = await realpath(this.root);
+      const source = await realpath(p.path),
+        folder = join(this.root, id);
+      await mkdir(folder, { recursive: true, mode: 0o700 });
+      await this.alias(join(folder, "folder"), source);
+      return { project: p, folder, repo: null, main: source, records: [] };
+    }
+    if (p.empty)
+      throw Error(
+        "Repository is empty; initialize its base branch through an explicit repository task first",
+      );
+    const base = p.baseBranch || "main";
+    await git(p.path, ["check-ref-format", "--branch", base]);
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     this.root = await realpath(this.root);
     const source = await realpath(p.path),
@@ -63,27 +93,27 @@ export class Projects {
       mainAlias = join(folder, "main");
     await mkdir(join(folder, "features"), { recursive: true, mode: 0o700 });
     let records = await this.records(source),
-      mainRecord = records.find((w) => w.branch === "main");
-    if (records.filter((w) => w.branch === "main").length > 1)
+      mainRecord = records.find((w) => w.branch === base);
+    if (records.filter((w) => w.branch === base).length > 1)
       throw Error(
         "Multiple main worktrees require review; all existing paths were preserved",
       );
     if (!mainRecord) {
       try {
-        await git(source, ["rev-parse", "--verify", "refs/heads/main"]);
+        await git(source, ["rev-parse", "--verify", "refs/heads/" + base]);
       } catch {
-        await git(source, ["fetch", "origin", "main"]);
-        await git(source, ["branch", "main", "FETCH_HEAD"]);
+        await git(source, ["fetch", "origin", base]);
+        await git(source, ["branch", base, "FETCH_HEAD"]);
       }
-      await git(source, ["worktree", "add", mainAlias, "main"]);
+      await git(source, ["worktree", "add", mainAlias, base]);
       records = await this.records(source);
-      mainRecord = records.find((w) => w.branch === "main");
+      mainRecord = records.find((w) => w.branch === base);
     }
     if (!mainRecord) throw Error("Repository requires a main worktree");
     if (mainRecord.cwd !== mainAlias)
       await this.alias(mainAlias, mainRecord.cwd);
     for (const w of records)
-      if (w.branch !== "main") {
+      if (w.branch !== base) {
         const managed =
           w.cwd.startsWith(join(folder, "features") + "/") &&
           /^[0-9a-f-]{36}$/.test(basename(w.cwd));
@@ -123,9 +153,28 @@ export class Projects {
     }
   }
   async workspace(task) {
+    if (
+      task.project &&
+      this.project(task.project).readOnly &&
+      task.mode === "workspace-write"
+    )
+      throw Error("Repository is configured read-only");
     const root = task.conversationId || task.id,
-      existing = this.store.get("workspace:" + root);
-    if (existing) return existing;
+      key = "workspace:" + root + ":" + (task.project || "legacy"),
+      prior = this.store.get("workspace:" + root),
+      existing =
+        this.store.get(key) ||
+        (prior?.project === (task.project || "legacy") ? prior : null);
+    if (existing) {
+      if (existing.kind === "folder") {
+        if (this.project(task.project).kind !== "folder")
+          throw Error(
+            "Folder became a Git repository; start a new conversation for its protected feature worktree",
+          );
+        await this.initialize(task.project);
+      }
+      return existing;
+    }
     if (!task.project) {
       if (task.mode === "workspace-write") {
         const branch = await git(this.config.legacyCwd, [
@@ -147,11 +196,49 @@ export class Projects {
       this.store.set("workspace:" + root, value);
       return value;
     }
-    const p = await this.initialize(task.project),
-      branch = "brain/" + root,
+    const p = await this.initialize(task.project);
+    if (p.project.kind === "folder") {
+      if (
+        task.mode === "workspace-write" &&
+        this.store
+          .activeTasks()
+          .some(
+            (t) =>
+              t.id !== task.id &&
+              t.conversationId !== root &&
+              t.mode === "workspace-write" &&
+              (t.project === task.project ||
+                this.store.get(
+                  "workspace:" + t.conversationId + ":" + task.project,
+                )),
+          )
+      )
+        throw Error(
+          "Another task is editing this shared folder; wait before starting concurrent edits",
+        );
+      const value = {
+        root,
+        project: task.project,
+        cwd: p.main,
+        branch: null,
+        kind: "folder",
+      };
+      this.store.set(key, value);
+      if (!prior || prior.project === task.project)
+        this.store.set("workspace:" + root, value);
+      return value;
+    }
+    const branch = "brain/" + root,
       cwd = join(p.folder, "features", root);
     await mkdir(join(p.folder, "features"), { recursive: true, mode: 0o700 });
-    await git(p.repo, ["worktree", "add", "-b", branch, cwd, "main"]);
+    await git(p.repo, [
+      "worktree",
+      "add",
+      "-b",
+      branch,
+      cwd,
+      p.project.baseBranch || "main",
+    ]);
     const common = resolve(
         p.repo,
         await git(p.repo, ["rev-parse", "--git-common-dir"]),
@@ -162,26 +249,58 @@ export class Projects {
     if (!oldExclude.split("\n").includes(".brain/"))
       await writeFile(exclude, oldExclude + "\n.brain/\n", { mode: 0o600 });
     const value = { root, project: task.project, cwd, branch, kind: "feature" };
-    this.store.set("workspace:" + root, value);
+    this.store.set(key, value);
+    if (!prior || prior.project === task.project)
+      this.store.set("workspace:" + root, value);
     return value;
   }
   async list() {
     const result = [];
     for (const p of this.projects) {
+      if (p.kind === "folder") {
+        await this.initialize(p.id);
+        result.push({
+          id: p.id,
+          name: p.name || p.id,
+          deploy: false,
+          worktrees: [
+            {
+              id: "folder",
+              kind: "folder",
+              path: p.id + "/folder",
+              project: p.id,
+              branch: null,
+              managed: false,
+              protected: false,
+            },
+          ],
+        });
+        continue;
+      }
+      if (p.empty) {
+        result.push({
+          id: p.id,
+          name: p.name || p.id,
+          deploy: false,
+          empty: true,
+          worktrees: [],
+        });
+        continue;
+      }
       const r = await this.initialize(p.id);
+      const base = p.baseBranch || "main";
       result.push({
         id: p.id,
         name: p.name || p.id,
         deploy: Boolean(p.deploy),
         worktrees: r.records.map((w) => ({
-          id: w.branch === "main" ? "main" : w.id,
-          kind: w.branch === "main" ? "main" : "feature",
+          id: w.branch === base ? "main" : w.id,
+          kind: w.branch === base ? "main" : "feature",
           branch: w.branch,
-          path:
-            p.id + "/" + (w.branch === "main" ? "main" : "features/" + w.id),
+          path: p.id + "/" + (w.branch === base ? "main" : "features/" + w.id),
           project: p.id,
-          managed: w.branch === "main" ? false : w.managed,
-          protected: w.branch === "main" || !w.managed,
+          managed: w.branch === base ? false : w.managed,
+          protected: w.branch === base || !w.managed,
         })),
       });
     }
@@ -189,16 +308,27 @@ export class Projects {
   }
   async selected(project, worktree = "main") {
     const p = await this.initialize(project);
+    if (p.project.kind === "folder") {
+      if (!["main", "folder"].includes(worktree))
+        throw Error("Plain folder has no Git feature worktrees");
+      return {
+        ...p,
+        cwd: p.main,
+        branch: null,
+        kind: "folder",
+        managed: false,
+      };
+    }
     if (worktree === "main")
       return {
         ...p,
         cwd: p.main,
-        branch: "main",
+        branch: p.project.baseBranch || "main",
         kind: "main",
         managed: false,
       };
     const record = p.records.find(
-      (w) => w.id === worktree && w.branch !== "main",
+      (w) => w.id === worktree && w.branch !== (p.project.baseBranch || "main"),
     );
     if (!record) throw Error("Feature worktree is not registered");
     return {
@@ -240,6 +370,17 @@ export class Projects {
   }
   async status(project, worktree) {
     const w = await this.selected(project, worktree);
+    if (w.kind === "folder")
+      return {
+        project,
+        worktree,
+        kind: "folder",
+        branch: null,
+        head: null,
+        main: null,
+        changes: null,
+        note: "Plain folder; edits use the original files. Git is not initialized and no Git operation is available.",
+      };
     return {
       project,
       worktree,
@@ -255,6 +396,12 @@ export class Projects {
     };
   }
   async plan(project, worktree, operation) {
+    if (this.project(project).kind === "folder")
+      throw Error(
+        "Plain folders have no Git operations; initialize Git explicitly outside this connection flow first",
+      );
+    if (this.project(project).readOnly)
+      throw Error("Repository is configured read-only");
     if (
       ![
         "sync-main",
@@ -305,6 +452,7 @@ export class Projects {
     if (JSON.stringify(current) !== JSON.stringify(plan.snapshot))
       throw Error("Git state changed; review a fresh plan");
     const w = await this.selected(plan.project, plan.worktree);
+    const base = w.project.baseBranch || "main";
     if (plan.operation === "cleanup" && !w.managed)
       throw Error(
         "Imported feature worktree is protected; verify its original runtime before cleanup",
@@ -330,12 +478,12 @@ export class Projects {
         case "sync-main":
           if (await git(w.main, ["status", "--porcelain=v1"]))
             throw Error("Main contains local changes");
-          await git(w.main, ["fetch", "origin", "main"]);
-          output = await git(w.main, ["merge", "--ff-only", "origin/main"]);
+          await git(w.main, ["fetch", "origin", base]);
+          output = await git(w.main, ["merge", "--ff-only", "origin/" + base]);
           break;
         case "merge-main":
-          await git(w.cwd, ["fetch", "origin", "main"]);
-          output = await git(w.cwd, ["merge", "--no-edit", "origin/main"]);
+          await git(w.cwd, ["fetch", "origin", base]);
+          output = await git(w.cwd, ["merge", "--no-edit", "origin/" + base]);
           break;
         case "push-feature":
           output = await git(w.cwd, [
@@ -361,7 +509,7 @@ export class Projects {
           if (
             pr.headRefName !== w.branch ||
             pr.headRefOid !== current.head ||
-            pr.baseRefName !== "main" ||
+            pr.baseRefName !== base ||
             pr.state !== "OPEN"
           )
             throw Error("An open feature → main PR is required");
@@ -388,21 +536,21 @@ export class Projects {
             ],
             { cwd: w.cwd, timeout: 60000 },
           );
-          await git(w.main, ["fetch", "origin", "main"]);
+          await git(w.main, ["fetch", "origin", base]);
           if (await git(w.main, ["status", "--porcelain=v1"]))
             throw Error("PR merged; main has local changes and was preserved");
-          await git(w.main, ["merge", "--ff-only", "origin/main"]);
+          await git(w.main, ["merge", "--ff-only", "origin/" + base]);
           output = merged.stdout;
           break;
         }
         case "cleanup":
-          await git(w.main, ["fetch", "origin", "main"]);
+          await git(w.main, ["fetch", "origin", base]);
           try {
             await git(w.cwd, [
               "merge-base",
               "--is-ancestor",
               "HEAD",
-              "origin/main",
+              "origin/" + base,
             ]);
           } catch {
             const found = await exec(
@@ -419,14 +567,14 @@ export class Projects {
             const pr = JSON.parse(found.stdout);
             if (
               pr.state !== "MERGED" ||
-              pr.baseRefName !== "main" ||
+              pr.baseRefName !== base ||
               pr.headRefOid !== current.head
             )
               throw Error("Feature is not verified merged into main");
           }
           if (await git(w.main, ["status", "--porcelain=v1"]))
             throw Error("Main has local changes; preserve it");
-          await git(w.main, ["merge", "--ff-only", "origin/main"]);
+          await git(w.main, ["merge", "--ff-only", "origin/" + base]);
           await git(w.repo, ["worktree", "remove", w.cwd]);
           // Expected-old SHA keeps squash-merged cleanup safe without force-deleting
           // a branch that another client advanced after the reviewed snapshot.

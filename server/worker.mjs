@@ -107,7 +107,7 @@ try {
     });
   let prompt =
     prepared.prompt +
-    "\n\nWorkspace contract: each repository has one protected main worktree at workspace/<repo>/main and feature worktrees under workspace/<repo>/features/. Edit only this task feature worktree. Interpret merge main into feature as origin/main → this feature; merge feature into main means a feature → main PR with passing checks and normal review gates. If the user says only merge main and direction is unclear, inspect task intent and ask for the direction before mutating Git. Push means push this feature normally, never main or force. Cleanup means remove only an inactive clean feature whose exact HEAD is verified merged; preserve main, unrelated work and unmerged changes. Main updates are fast-forward only. Use the brain MCP task_context/checkpoint tools to recover full history. Save a structured checkpoint before stopping. Publish output images/files with publish_artifact so the owner can preview/download them. Use git_status/git_plan/git_apply for reviewed Git operations; never force-push or delete main.";
+    "\n\nWorkspace contract: a plain folder has no Git features and authorized edits use its original files; never initialize Git or commit its files automatically. Each Git repository has one protected main worktree at workspace/<repo>/main and feature worktrees under workspace/<repo>/features/. Edit only this task feature worktrees. Use repository_catalog and repository_context to inspect connected repositories and current architecture. Open repository_workspace before editing a related repository; use its own instructions, tests and PR. The protected main folder tracks each repository configured base branch, which may have another name. Interpret merge main into feature as origin/<configured-base> → this feature; merge feature into main means a feature → configured-base PR with passing checks and normal review gates. If the user says only merge main and direction is unclear, inspect task intent and ask for the direction before mutating Git. Push means push this feature normally, never main or force. Cleanup means remove only an inactive clean feature whose exact HEAD is verified merged; preserve main, unrelated work and unmerged changes. Main updates are fast-forward only. Use the brain MCP task_context/checkpoint tools to recover full history. Save a structured checkpoint before stopping. Publish output images/files with publish_artifact so the owner can preview/download them. Use git_status/git_plan/git_apply for reviewed Git operations; never force-push or delete main.";
   if (attachments.length)
     prompt +=
       "\nUser attachments (read only the supplied files):\n" +
@@ -173,9 +173,13 @@ try {
     toolReceipts: events
       .map((r) => r.event)
       .filter((e) =>
-        ["tool-result", "git-result", "artifact", "deploy-receipt"].includes(
-          e.type,
-        ),
+        [
+          "tool-result",
+          "git-result",
+          "artifact",
+          "deploy-receipt",
+          "repository-workspace",
+        ].includes(e.type),
       )
       .slice(-12)
       .map((e) => ({ ...e, ...(e.text ? { text: e.text.slice(-1500) } : {}) })),
