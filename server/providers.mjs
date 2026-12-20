@@ -162,7 +162,11 @@ export function project(provider, row) {
           text: "Native tool: " + (row.step_update.tool_name || "tool"),
         },
       ];
-    if (row.event === "step_update" && row.step_update?.text_delta)
+    if (
+      row.event === "step_update" &&
+      row.step_update?.step_type === "agent_response" &&
+      row.step_update.text_delta
+    )
       return [{ type: "delta", text: row.step_update.text_delta }];
     if (row.event === "result") {
       const result = row.result || {},

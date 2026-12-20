@@ -70,9 +70,16 @@ test("stream projections keep native session IDs, text and errors without exposi
   assert.deepEqual(
     project("antigravity", {
       event: "step_update",
-      step_update: { text_delta: "hello" },
+      step_update: { step_type: "agent_response", text_delta: "hello" },
     }),
     [{ type: "delta", text: "hello" }],
+  );
+  assert.deepEqual(
+    project("antigravity", {
+      event: "step_update",
+      step_update: { step_type: "thinking", text_delta: "PRIVATE_REASONING" },
+    }),
+    [],
   );
   assert.equal(
     project("claude", {

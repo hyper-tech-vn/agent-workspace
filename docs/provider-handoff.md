@@ -52,6 +52,8 @@ MCP standardizes tool/context exchange; it does not define the application's tas
 
 Use ACP as the common adapter contract where the actual agent advertises the required capabilities; negotiate versions and optional features. Reuse the maintained @agentclientprotocol/codex-acp adapter built on Codex app-server, @agentclientprotocol/claude-agent-acp built on the Claude Agent SDK, and Antigravity native agy acp. Keep a direct native adapter only where a required capability is not yet exposed or version-compatible. Do not require a preview protocol version or rewrite a working native engine solely for uniformity.
 
+Compatibility must be tested before selecting an adapter version. The current Claude ACP README requires Claude Code 2.1.327+ when supplying MCP servers/settings over stdin; the tested native Mac CLI is 2.1.237. Use a compatible pinned adapter/runtime or its pinned bundled CLI after validation, rather than assuming the installed binary supports every current adapter feature. Codex ACP documents CODEX_PATH for selecting an existing Codex binary; that binary still needs a compatible app-server protocol.
+
 ## Sources checked on 20 December 2026
 
 - [MCP architecture and scope](https://modelcontextprotocol.io/docs/learn/architecture)
