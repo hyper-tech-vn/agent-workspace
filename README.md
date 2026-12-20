@@ -84,3 +84,7 @@ npm test
 See [Git and worktree rules](docs/git-workspaces.md), [provider handoff architecture](docs/provider-handoff.md) and [runtime architecture](docs/architecture.md). This repository contains only generic source and no company deployment, private skills, account material or previous private Git history.
 
 MIT licensed. Native CLIs remain governed by their respective provider terms.
+
+### Provider preferences
+
+Open **Settings** in the sidebar to order Codex, Claude Code and Antigravity, set a model for each, and enable automatic fallback on confirmed quota exhaustion. Preferences persist per owner and runner. Native login stays on the runner. A fallback continues the same conversation and feature workspace with its checkpoint and existing permission/release gates; unknown failures stop for review. See [provider handoff](docs/provider-handoff.md#provider-settings-and-quota-fallback).

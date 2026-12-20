@@ -1,3 +1,9 @@
+import {
+  policyKey,
+  savedPolicy,
+  routingPolicy,
+  continueAfterQuota,
+} from "./provider-routing.mjs";
 import { createServer } from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
 import {
@@ -250,6 +256,24 @@ const server = createServer(async (req, res) => {
         loginMethod: ownerLogin ? "oidc" : "password",
       });
     if (await extra.handle(req, res, url, actor)) return;
+    if (url.pathname === "/api/provider-settings") {
+      const data = req.method === "POST" ? await input(req) : null;
+      const id = data?.runner || url.searchParams.get("runner");
+      const known = (store.get("runners") || []).find(
+        (r) => r.id === id && (r.owner || primaryOwner) === actor,
+      );
+      if (!known) return json(res, 404, { error: "Runner not found" });
+      if (req.method === "POST") {
+        try {
+          store.set(policyKey(actor, id), routingPolicy(data.policy));
+        } catch (e) {
+          return json(res, 400, { error: e.message });
+        }
+        notify();
+      } else if (req.method !== "GET")
+        return json(res, 405, { error: "Method not allowed" });
+      return json(res, 200, { policy: savedPolicy(store, actor, id) });
+    }
     if (url.pathname === "/api/logout" && req.method === "POST") {
       store.set(req.sessionKey, null);
       res.setHeader(
@@ -270,6 +294,7 @@ const server = createServer(async (req, res) => {
           .map((r) => ({
             ...r,
             online: runners.has(r.id),
+            routing: savedPolicy(store, actor, r.id),
           })),
         tasks: store.tasks().filter((t) => owns(t, actor)),
       });
@@ -409,8 +434,12 @@ const server = createServer(async (req, res) => {
         provider: data.provider,
         runner: data.runner,
         mode: data.mode,
-        model: typeof data.model === "string" ? data.model.slice(0, 100) : "",
+        model:
+          typeof data.model === "string" && data.model.trim()
+            ? data.model.slice(0, 100)
+            : savedPolicy(store, actor, data.runner).models[data.provider],
         previous: data.previous || null,
+        routing: savedPolicy(store, actor, data.runner),
       };
       try {
         store.add(task);
@@ -682,6 +711,12 @@ wss.on("connection", (socket, req) => {
         }
         store.set("after:" + runner.id, after);
         send(socket, { type: "ack", seq: after });
+        for (const task of store
+          .tasks()
+          .filter((t) => t.runner === runner.id && t.status === "failed")) {
+          const next = continueAfterQuota(store, task, runner);
+          if (next) dispatch(next);
+        }
         if (message.rows.length) notify();
       }
       if (message.type === "receipt") {
@@ -714,8 +749,16 @@ wss.on("connection", (socket, req) => {
   });
 });
 const recovery = setInterval(() => {
-  for (const task of store.tasks())
+  for (const task of store.tasks()) {
     if (task.status === "queued") dispatch(task);
+    else if (task.status === "failed") {
+      const next = continueAfterQuota(store, task, runners.get(task.runner));
+      if (next) {
+        dispatch(next);
+        notify();
+      }
+    }
+  }
 }, 10000);
 server.listen(port, host, () =>
   console.log(`Agent Workspace: ${origin.origin}`),

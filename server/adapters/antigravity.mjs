@@ -1,3 +1,4 @@
+import { nativeQuotaFailure } from "../provider-routing.mjs";
 import { preapprovedTaskTool } from "./trusted-tools.mjs";
 import { Rpc } from "./rpc.mjs";
 import { readFile } from "node:fs/promises";
@@ -147,6 +148,11 @@ export async function antigravityTurn(
           : "completed",
       nativeId: sessionId,
     };
+  } catch (error) {
+    const quota = nativeQuotaFailure("antigravity", error.data || error);
+    if (quota.quotaConfirmed && !signal.aborted)
+      return { status: "failed", nativeId: sessionId, ...quota };
+    throw error;
   } finally {
     replaying = true;
     signal.removeEventListener("abort", abort);

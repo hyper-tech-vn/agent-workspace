@@ -17,7 +17,7 @@ flowchart TB
   Agy --> Tools
 ```
 
-The diagram is the target architecture. The current preview implements native print/JSON adapters, durable task lineage, pairing and context handoff. App-server/ACP approval bridges and the shared MCP policy broker remain to be implemented; do not infer those capabilities from this diagram.
+The current runtime implements durable task lineage, native Codex app-server, Claude SDK and Antigravity ACP adapters, interactive approval bridges, shared scoped MCP tools and checkpoint handoff. Native filesystem/tool capabilities still differ by provider.
 
 ## Task, run and native session
 
@@ -68,3 +68,11 @@ Compatibility must be tested before selecting an adapter version. The current Cl
 - [OpenCode session/model switching](https://opencode.ai/docs/build/plugins/server/)
 
 OpenCode is useful evidence for a provider-neutral session core. Its model switching is not proof that native Claude/Codex/Antigravity session files are interchangeable.
+
+## Provider settings and quota fallback
+
+Open Settings in the sidebar. Settings are stored durably per authenticated owner and paired runner: auto-switch toggle, provider priority order, and separate optional model IDs. Codex defaults to Sol; blank Claude/Antigravity model fields use their native defaults. New conversations default to the first installed provider in the configured order; selecting another agent starts there instead. No credential file or API key is imported through this panel.
+
+Auto-switch is opt-in. A user turn snapshots its priority/model settings. Turning the toggle off also prevents future switches in already running turns. Only a stopped, failed native turn with a structured quota rejection can create a continuation. Displayed model text, a percentage, a generic HTTP429, timeouts, disconnects, cancellations and uncertain execution do not qualify. Unknown native quota formats stop visibly rather than guessing. Print adapters do not infer quota from text.
+
+Fallback tries each installed, signed-in provider at most once, in order. When none remain, the task stays stopped with an activity message. A new durable run preserves the conversation, selected runner, project, feature workspace, attachments, permission mode and deployment intent; it receives the checkpoint, source context and prior visible outcomes. Each provider uses its own session and model. The receiver must inspect tool/release receipts before continuing; completed mutations are not blindly replayed. Normal approval and release gates remain enforced. Fallback and exhausted candidates appear in chat activity. Closing the web does not stop this server-side routing; restart/reconnect recovery uses the transactional conversation head to avoid duplicate continuations.

@@ -1,3 +1,4 @@
+import { nativeQuotaFailure } from "../provider-routing.mjs";
 import { preapprovedTaskTool } from "./trusted-tools.mjs";
 import {
   claudeContext,
@@ -34,6 +35,11 @@ export async function claudeTurn(task, cwd, { emit, approval, signal, mcp }) {
         }
       : {}),
     canUseTool: async (name, input, meta) => {
+      if (
+        name.startsWith("mcp__brain__") &&
+        preapprovedTaskTool(name.slice("mcp__brain__".length), task)
+      )
+        return { behavior: "allow", updatedInput: input };
       if (
         task.mode === "read-only" &&
         ![
@@ -73,7 +79,9 @@ export async function claudeTurn(task, cwd, { emit, approval, signal, mcp }) {
     },
   };
   let nativeId = task.nativeId,
-    status = "failed";
+    status = "failed",
+    quotaRejected = false,
+    failure = {};
   async function* prompt() {
     const content = [{ type: "text", text: task.prompt }];
     for (const f of task.attachments || [])
@@ -99,6 +107,13 @@ export async function claudeTurn(task, cwd, { emit, approval, signal, mcp }) {
   const native = query({ prompt: prompt(), options });
   try {
     for await (const row of native) {
+      if (
+        row.type === "rate_limit_event" &&
+        row.rate_limit_info?.status === "rejected"
+      )
+        quotaRejected = true;
+      if (row.type === "assistant" && row.error)
+        failure = nativeQuotaFailure("claude", { code: row.error });
       if (row.type === "rate_limit_event")
         emit({
           type: "provider-usage",
@@ -151,7 +166,15 @@ export async function claudeTurn(task, cwd, { emit, approval, signal, mcp }) {
         emit({ type: "usage", usage: row.usage });
       }
     }
-    return { status: signal.aborted ? "cancelled" : status, nativeId };
+    return {
+      status: signal.aborted ? "cancelled" : status,
+      nativeId,
+      ...(status === "failed" && !signal.aborted
+        ? quotaRejected
+          ? { reason: "quota-exhausted", quotaConfirmed: true }
+          : failure
+        : {}),
+    };
   } finally {
     signal.removeEventListener("abort", abort);
   }
