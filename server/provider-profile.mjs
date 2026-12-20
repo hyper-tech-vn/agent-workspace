@@ -319,19 +319,17 @@ export class ProfileSync {
     if (this.pending) return this.pending;
     this.pending = (async () => {
       const profiles = {};
-      // At most the three installed adapters; coalesce refreshes rather than overlap scans.
-      await Promise.all(
-        providers.map(async (id) => {
-          try {
-            profiles[id] = await this.collect(id, cwd, options);
-          } catch {
-            profiles[id] = publicProfile({
-              observedAt: Date.now(),
-              account: { status: "unavailable" },
-            });
-          }
-        }),
-      );
+      // Serialize SDK/MCP discovery so a bounded runner does not start all CLIs together.
+      for (const id of providers) {
+        try {
+          profiles[id] = await this.collect(id, cwd, options);
+        } catch {
+          profiles[id] = publicProfile({
+            observedAt: Date.now(),
+            account: { status: "unavailable" },
+          });
+        }
+      }
       this.snapshot = {
         version: 1,
         observedAt: Date.now(),
