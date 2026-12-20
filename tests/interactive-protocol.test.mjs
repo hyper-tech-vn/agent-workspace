@@ -12,6 +12,7 @@ for await(const line of createInterface({input:process.stdin})){
  const r=JSON.parse(line);
  if(r.method==='initialize')send({id:r.id,result:{agentCapabilities:{loadSession:true,promptCapabilities:{image:true}}}});
  else if(r.method==='thread/start')send({id:r.id,result:{thread:{id:'codex-fixture'}}});
+ else if(r.method==='turn/start' && r.params.input?.[0]?.text==='QUOTA_FIXTURE'){send({id:r.id,result:{turn:{id:'turn'}}});send({method:'turn/completed',params:{threadId:'codex-fixture',turn:{status:'failed',error:{message:'Native quota exhausted',codexErrorInfo:'usageLimitExceeded'}}}});}
  else if(r.method==='turn/start'){send({id:r.id,result:{turn:{id:'turn'}}});send({id:99,method:'mcpServer/elicitation/request',params:{threadId:'codex-fixture',serverName:'brain',mode:'form',message:'Allow task_context?',requestedSchema:{type:'object',properties:{}}}});}
  else if(r.id===99){if(r.result?.action!=='accept')process.exit(2);send({method:'item/completed',params:{threadId:'codex-fixture',item:{id:'answer',type:'agentMessage',text:'MCP_ALLOWED'}}});send({method:'thread/tokenUsage/updated',params:{threadId:'codex-fixture',tokenUsage:{last:{totalTokens:123},total:{totalTokens:9999},modelContextWindow:400000}}});send({method:'turn/completed',params:{threadId:'codex-fixture',turn:{status:'completed'}}});}
  else if(r.method==='session/new')send({id:r.id,result:{sessionId:'agy-fixture'}});
@@ -54,6 +55,14 @@ test("native MCP approval is forwarded and final Codex messages survive without 
       ).status,
       "completed",
     );
+    const exhausted = await codexTurn(
+      { mode: "read-only", prompt: "QUOTA_FIXTURE" },
+      root,
+      context,
+    );
+    assert.equal(exhausted.status, "failed");
+    assert.equal(exhausted.quotaConfirmed, true);
+    assert.equal(exhausted.reason, "quota-exhausted");
     assert.equal(requests[0].kind, "form");
     const codexContext = events.find(
       (e) => e.type === "provider-usage" && e.provider === "codex",

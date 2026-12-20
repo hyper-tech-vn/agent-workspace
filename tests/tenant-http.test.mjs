@@ -93,6 +93,46 @@ test("HTTP ownership isolates task history, checkpoints, approvals, files and ru
         .providers.codex.account.email,
       "private-owner@example.test",
     );
+    assert.equal(
+      (await api("owner-b", "provider-settings?runner=runner-a")).status,
+      404,
+    );
+    assert.equal(
+      (
+        await api("owner-b", "provider-settings", {
+          runner: "runner-a",
+          policy: { enabled: true },
+        })
+      ).status,
+      404,
+    );
+    assert.equal(
+      (
+        await api("owner-a", "provider-settings", {
+          runner: "runner-a",
+          policy: { enabled: true, order: ["codex", "codex", "claude"] },
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await api("owner-a", "provider-settings", {
+          runner: "runner-a",
+          policy: { enabled: true, order: ["codex", "claude", "antigravity"] },
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (await (await api("owner-a", "provider-settings?runner=runner-a")).json())
+        .policy.enabled,
+      true,
+    );
+    assert.equal(
+      (await (await api("owner-b", "state")).json()).runners.length,
+      0,
+    );
     const id = randomUUID(),
       approvalId = randomUUID(),
       fileId = randomUUID();

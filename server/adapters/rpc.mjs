@@ -40,7 +40,12 @@ export class Rpc extends EventEmitter {
             this.pending.delete(row.id);
             clearTimeout(p.timer);
             row.error
-              ? p.reject(Error(row.error.message || "Native request failed"))
+              ? p.reject(
+                  Object.assign(
+                    Error(row.error.message || "Native request failed"),
+                    { code: row.error.code, data: row.error.data },
+                  ),
+                )
               : p.resolve(row.result);
           }
         }

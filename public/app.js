@@ -1,3 +1,4 @@
+import { openSettings } from "./settings.js";
 import {
   readOutbox,
   saveOutbox,
@@ -232,7 +233,7 @@ function render() {
     sidebar.append(
       button(
         [
-          el("span", {}, item.prompt.slice(0, 60)),
+          el("span", {}, (item.displayTitle || item.prompt).slice(0, 60)),
           el(
             "small",
             { "data-created": item.created, "data-provider": item.provider },
@@ -248,6 +249,7 @@ function render() {
     el(
       "footer",
       {},
+      button("Settings", () => openSettings(api, post, state.runners, sync)),
       button("Connect a runner", pair),
       state.archiveUrl
         ? el(
@@ -284,7 +286,9 @@ function render() {
       }),
     ),
   );
-  const title = task ? task.prompt.slice(0, 80) : "New conversation";
+  const title = task
+    ? (task.displayTitle || task.prompt).slice(0, 80)
+    : "New conversation";
   const main = el(
     "main",
     {},
@@ -524,8 +528,11 @@ function render() {
   provider.dataset.chat = state.selected || "";
   function fillProviders() {
     provider.replaceChildren();
-    for (const p of state.runners.find((r) => r.id === runner.value)
-      ?.providers || [])
+    const selectedRunner = state.runners.find((r) => r.id === runner.value);
+    const priority = selectedRunner?.routing?.order || [];
+    for (const p of [...(selectedRunner?.providers || [])].sort(
+      (a, b) => priority.indexOf(a.id) - priority.indexOf(b.id),
+    ))
       provider.append(el("option", { value: p.id }, p.name));
     provider.value =
       oldProvider || task?.provider || provider.options[0]?.value || "";

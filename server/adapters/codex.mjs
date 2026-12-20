@@ -1,3 +1,4 @@
+import { nativeQuotaFailure } from "../provider-routing.mjs";
 import { preapprovedTaskTool } from "./trusted-tools.mjs";
 import { codexUsage } from "../usage.mjs";
 import { Rpc } from "./rpc.mjs";
@@ -85,6 +86,7 @@ export async function codexTurn(task, cwd, { emit, approval, signal, mcp }) {
                 : "failed",
           nativeId: threadId,
           error: t?.error?.message,
+          ...nativeQuotaFailure("codex", t?.error),
         });
       }
     });
