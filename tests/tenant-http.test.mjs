@@ -62,6 +62,37 @@ test("HTTP ownership isolates task history, checkpoints, approvals, files and ru
         },
         ...(data ? { body: JSON.stringify(data) } : {}),
       });
+    store.set("runners", [
+      {
+        id: "runner-a",
+        owner: "owner-a",
+        name: "Independent runner",
+        inventory: {
+          providers: {
+            codex: { account: { email: "private-owner@example.test" } },
+          },
+        },
+      },
+    ]);
+    assert.equal(
+      (await (await api("owner-b", "state")).json()).runners.length,
+      0,
+    );
+    assert.equal(
+      (
+        await api("owner-b", "control", {
+          runner: "runner-a",
+          action: "profile",
+          args: {},
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (await (await api("owner-a", "state")).json()).runners[0].inventory
+        .providers.codex.account.email,
+      "private-owner@example.test",
+    );
     const id = randomUUID(),
       approvalId = randomUUID(),
       fileId = randomUUID();

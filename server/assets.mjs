@@ -8,6 +8,7 @@ const names = [
   "style.css",
   "panels.js",
   "usage.js",
+  "profile.js",
   "recovery.js",
 ];
 export async function loadAssets(directory) {

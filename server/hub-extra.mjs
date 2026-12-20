@@ -131,6 +131,7 @@ export class HubExtra {
       if (
         ![
           "usage",
+          "profile",
           "workspaces",
           "browse",
           "git-status",

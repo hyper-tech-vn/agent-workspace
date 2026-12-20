@@ -23,6 +23,7 @@ test("authenticated one-use pairing, hub restart and duplicate dispatch execute 
   const fixture = `#!/usr/bin/env node
 import fs from 'node:fs';
 if(process.argv.includes('--version')){console.log('fixture 1');process.exit(0);}
+if(process.argv.includes('app-server'))process.exit(0);
 let prompt='';for await(const chunk of process.stdin)prompt+=chunk;
 fs.appendFileSync(process.env.FIXTURE_CALLS,'1\\n');
 console.log(JSON.stringify({type:'thread.started',thread_id:'native-fixture'}));
