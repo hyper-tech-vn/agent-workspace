@@ -1,14 +1,13 @@
-import { readFile, mkdir, writeFile, rename, unlink } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHash } from "node:crypto";
 import { Store } from "./store.mjs";
 import { Projects } from "./projects.mjs";
 import { prepareTurn, finalText, workspaceRevision } from "./task-context.mjs";
 import { ApprovalQueue } from "./approvals.mjs";
 import { runInteractive } from "./interactive-providers.mjs";
 import { runNative } from "./providers.mjs";
-import { MAX_FILE } from "./files.mjs";
+import { inputFile } from "./files.mjs";
 process.umask(0o077);
 const [state, id, configPath] = process.argv.slice(2);
 if (!state || !/^[0-9a-f-]{36}$/.test(id) || !configPath)
@@ -29,6 +28,7 @@ const boot = await readFile("/proc/sys/kernel/random/boot_id", "utf8").catch(
 if (
   !store.claim("worker-start:" + id, {
     pid: process.pid,
+    source: resolve(dirname(fileURLToPath(import.meta.url)), ".."),
     boot,
     start,
     created: Date.now(),
@@ -90,46 +90,9 @@ try {
   });
   const attachments = [];
   if (task.files?.length) {
-    const identity = store.get("identity"),
-      binding = store.get("binding"),
-      token = store.get("hub:" + binding.hub)?.token;
-    const folder = join(workspace.cwd, ".brain", "uploads");
-    await mkdir(folder, { recursive: true, mode: 0o700 });
     for (const meta of task.files) {
-      const url = new URL("/runner/file", binding.hub);
-      url.searchParams.set("task", id);
-      url.searchParams.set("id", meta.id);
-      const response = await fetch(url, {
-        headers: {
-          Authorization: "Bearer " + token,
-          "X-Runner-ID": identity.id,
-        },
-        signal: AbortSignal.timeout(900000),
-      });
-      if (!response.ok) throw Error("Attached file is unavailable");
-      const chunks = [];
-      let size = 0;
-      for await (const part of response.body) {
-        size += part.length;
-        if (size > MAX_FILE) throw Error("Attachment exceeds size limit");
-        chunks.push(part);
-      }
-      const data = Buffer.concat(chunks);
-      if (createHash("sha256").update(data).digest("hex") !== meta.sha256)
-        throw Error("Attachment integrity check failed");
-      const suffix =
-          meta.mime === "image/png"
-            ? ".png"
-            : meta.mime === "image/jpeg"
-              ? ".jpg"
-              : meta.mime === "image/webp"
-                ? ".webp"
-                : meta.mime === "image/gif"
-                  ? ".gif"
-                  : ".bin",
-        path = join(folder, meta.id + suffix);
-      await writeFile(path, data, { mode: 0o600 });
-      attachments.push({ ...meta, path });
+      const loaded = await inputFile(store, task, meta, workspace.cwd);
+      attachments.push({ ...meta, path: loaded.path });
     }
   }
   const prepared = await prepareTurn(store, task, workspace.cwd);
@@ -209,7 +172,11 @@ try {
     updated: Date.now(),
     toolReceipts: events
       .map((r) => r.event)
-      .filter((e) => ["tool-result", "git-result", "artifact"].includes(e.type))
+      .filter((e) =>
+        ["tool-result", "git-result", "artifact", "deploy-receipt"].includes(
+          e.type,
+        ),
+      )
       .slice(-12)
       .map((e) => ({ ...e, ...(e.text ? { text: e.text.slice(-1500) } : {}) })),
   };

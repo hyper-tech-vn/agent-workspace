@@ -101,7 +101,7 @@ export function usageWidget(post, { runner, provider, taskId, context }) {
         body.append(
           element(
             "p",
-            `Nguồn: ${data.source} · Cập nhật: ${time(data.observedAt) || "Chưa có"}`,
+            `Nguồn: ${data.source} · Đọc lúc: ${time(data.observedAt) || "Chưa có"}`,
             { class: "muted" },
           ),
         );

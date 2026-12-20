@@ -180,6 +180,7 @@ const server = createServer(async (req, res) => {
         loginMethod: ownerLogin ? "oidc" : "password",
         name: appName,
         archiveUrl,
+        owner: actor,
       });
     if (url.pathname === "/auth/login" && req.method === "GET" && ownerLogin) {
       if (!limit("oidc:" + req.socket.remoteAddress))
@@ -253,6 +254,7 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/state")
       return json(res, 200, {
+        owner: actor,
         runners: [...(store.get("runners") || [])]
           .filter((r) => (r.owner || primaryOwner) === actor)
           .map((r) => ({
@@ -409,6 +411,16 @@ const server = createServer(async (req, res) => {
       notify();
       return json(res, 202, store.task(task.id));
     }
+    if (url.pathname === "/api/task-events") {
+      const task = store.task(url.searchParams.get("id"));
+      if (!owns(task, actor))
+        return json(res, 404, { error: "Task not found" });
+      const before = Number(url.searchParams.get("before"));
+      if (!Number.isSafeInteger(before) || before <= 0)
+        return json(res, 400, { error: "Invalid event cursor" });
+      const events = store.earlierEvents(task.id, before);
+      return json(res, 200, { events, before: events[0]?.seq || null });
+    }
     if (url.pathname === "/api/task") {
       const task = store.task(url.searchParams.get("id")),
         history = [];
@@ -421,11 +433,13 @@ const server = createServer(async (req, res) => {
         history.unshift({
           task: current,
           events: store.taskEvents(current.id),
+          eventsTruncated: store.taskEventCount(current.id) > 10000,
         });
         current = current.previous ? store.task(current.previous) : null;
       }
       return json(res, 200, {
         task,
+        head: task ? store.head(task.conversationId || task.id) : null,
         events: task ? store.taskEvents(task.id) : [],
         history,
         approvals: store
@@ -465,6 +479,7 @@ const server = createServer(async (req, res) => {
       "/style.css": "style.css",
       "/panels.js": "panels.js",
       "/usage.js": "usage.js",
+      "/recovery.js": "recovery.js",
     };
     const name = assets[url.pathname];
     if (!name) return json(res, 404, { error: "Not found" });
@@ -502,14 +517,14 @@ function accept(entry, token) {
     isolationDomain: entry.isolationDomain,
   });
   store.set("runners", known);
+  const after = store.get("after:" + entry.id) || 0;
+  send(entry.socket, { type: "paired", ...(token ? { token } : {}), after });
   for (const row of store.entries("approval")) {
     const a = row.value,
       task = store.task(a.taskId);
     if (a.status === "answered" && task?.runner === entry.id)
       send(entry.socket, { type: "decision", id: a.id, decision: a.decision });
   }
-  const after = store.get("after:" + entry.id) || 0;
-  send(entry.socket, { type: "paired", ...(token ? { token } : {}), after });
   for (const task of store.tasks())
     if (
       task.runner === entry.id &&
@@ -620,6 +635,8 @@ wss.on("connection", (socket, req) => {
               "checkpoint:" + task.conversationId,
               row.event.checkpoint,
             );
+          if (row.event?.type === "deploy-receipt")
+            store.patchTask(task.id, { deployment: row.event.deployment });
           if (row.event?.type === "workspace")
             store.patchTask(task.id, { workspace: row.event.workspace });
           after = Math.max(after, row.seq);

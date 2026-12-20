@@ -96,3 +96,35 @@ test("stream projections keep native session IDs, text and errors without exposi
     }).some((e) => e.type === "error"),
   );
 });
+
+test("long tasks expose their latest result while retaining cursor-readable earlier events", () => {
+  const store = new Store(":memory:");
+  try {
+    for (let n = 0; n < 10001; n++)
+      store.event("long", { type: "delta", text: "part" });
+    store.event("long", { type: "message", text: "FINAL_RESULT" });
+    const latest = store.taskEvents("long");
+    assert.equal(latest.length, 10000);
+    assert.equal(latest.at(-1).event.text, "FINAL_RESULT");
+    assert.equal(store.taskEventCount("long"), 10002);
+    const earlier = store.earlierEvents("long", latest[0].seq);
+    assert.equal(earlier.length, 2);
+    assert.equal(earlier[0].seq, 1);
+  } finally {
+    store.close();
+  }
+});
+
+test("an older deployment receipt cannot overwrite a newer observed phase", () => {
+  const store = new Store(":memory:");
+  try {
+    store.deployment("root", { status: "building", updated: 100 });
+    store.deployment("root", { status: "rollout-healthy", updated: 200 });
+    assert.equal(
+      store.deployment("root", { status: "queued", updated: 50 }).status,
+      "rollout-healthy",
+    );
+  } finally {
+    store.close();
+  }
+});

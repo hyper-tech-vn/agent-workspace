@@ -50,3 +50,12 @@ An owner runner is a trusted coding environment. Separate hub state, Unix users,
 credentials and resource pools before allowing unrelated owners; a client-supplied
 runner identifier is not an OS sandbox. The web does not advertise a generic
 untrusted multi-tenant execution service.
+
+A configured project may expose a trusted `deployCommand` adapter implementing
+`start <task UUID> <published source SHA>` and `status <task UUID>`, returning a
+bounded JSON receipt. Shared deploy_start requires the current turn's deploy intent
+and edit mode; deploy_status can follow the conversation's prior receipt. Production
+platforms independently enforce source identity, CI/review, admission and rollback.
+An adapter's rollout-healthy receipt remains distinct from authenticated UI acceptance.
+Long task displays use the latest event window; indexed cursor reads retain earlier
+activity without losing the final result after 10,000 events.

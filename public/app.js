@@ -1,3 +1,9 @@
+import {
+  readOutbox,
+  saveOutbox,
+  clearOutbox,
+  recoveryControls,
+} from "./recovery.js";
 import { usageWidget } from "./usage.js";
 import {
   fileCard,
@@ -17,6 +23,7 @@ const state = {
   loginMethod: "password",
   name: "Agent Workspace",
   archiveUrl: "",
+  owner: "",
 };
 let source,
   retry,
@@ -187,7 +194,11 @@ function render() {
         : undefined,
     oldProject = document.querySelector("#project")?.value;
   const oldRunner = document.querySelector("#runner")?.value,
-    oldProvider = document.querySelector("#provider")?.value,
+    oldProvider =
+      document.querySelector("#provider")?.dataset.chat ===
+      (state.selected || "")
+        ? document.querySelector("#provider").value
+        : undefined,
     oldMode = document.querySelector("#mode")?.value;
   root.replaceChildren();
   const task = state.tasks.find((t) => t.id === state.selected),
@@ -257,6 +268,10 @@ function render() {
       themePicker(),
       button("Sign out", async () => {
         await post("logout", {});
+        clearOutbox();
+        drafts.clear();
+        fileDrafts.clear();
+        selectedFiles = [];
         state.authenticated = false;
         selectedFiles = [];
         login();
@@ -301,10 +316,15 @@ function render() {
         "div",
         { class: "notice" },
         "Send acknowledgement missing. Check conversation history before starting another task. ",
-        button("I checked history", () => {
-          localStorage.removeItem("workspace.pending");
-          render();
-        }),
+        readOutbox(state.owner)
+          ? recoveryControls(state.owner, post, async (id) => {
+              setSelected(id);
+              await sync();
+            })
+          : button("I checked history", () => {
+              clearOutbox();
+              render();
+            }),
       ),
     );
   const messages = el("section", { class: "messages", "aria-live": "polite" });
@@ -342,6 +362,53 @@ function render() {
     for (const turn of chain) {
       const item = turn.task;
       messages.append(el("article", { class: "user-message" }, item.prompt));
+      if (turn.eventsTruncated)
+        messages.append(
+          button("View earlier activity", () => {
+            const dialog = el("dialog", { class: "panel-dialog" }),
+              body = el("section", { class: "panel-body" }),
+              close = button("Close", () => dialog.close());
+            let before = turn.events[0]?.seq;
+            const load = button("Load earlier", async () => {
+              load.disabled = true;
+              try {
+                const data = await api(
+                  "task-events?id=" +
+                    encodeURIComponent(item.id) +
+                    "&before=" +
+                    before,
+                );
+                for (const row of [...data.events].reverse())
+                  body.prepend(
+                    el(
+                      "pre",
+                      { class: "file-preview" },
+                      JSON.stringify(row.event, null, 2),
+                    ),
+                  );
+                before = data.before;
+                load.disabled = !before;
+              } catch (error) {
+                body.append(el("p", { class: "error" }, error.message));
+              }
+            });
+            dialog.append(
+              el(
+                "header",
+                {},
+                el("strong", {}, "Durable earlier activity"),
+                close,
+              ),
+              load,
+              body,
+            );
+            dialog.addEventListener("close", () => dialog.remove());
+            document.body.append(dialog);
+            dialog.showModal();
+            load.click();
+          }),
+        );
+
       if (item.files?.length)
         messages.append(
           el("div", { class: "files-row" }, ...item.files.map(fileCard)),
@@ -366,6 +433,19 @@ function render() {
             ),
           );
       }
+      if (item.deployment)
+        messages.append(
+          el(
+            "details",
+            {},
+            el("summary", {}, "Deploy · " + item.deployment.status),
+            el(
+              "pre",
+              { class: "file-preview" },
+              JSON.stringify(item.deployment, null, 2),
+            ),
+          ),
+        );
       for (const row of turn.events)
         if (row.event.type === "artifact")
           messages.append(fileCard(row.event.file));
@@ -435,6 +515,7 @@ function render() {
   runner.id = "runner";
   const provider = select("Agent", [], null);
   provider.id = "provider";
+  provider.dataset.chat = state.selected || "";
   function fillProviders() {
     provider.replaceChildren();
     for (const p of state.runners.find((r) => r.id === runner.value)
@@ -561,9 +642,8 @@ function render() {
         submit.disabled = true;
         const id = crypto.randomUUID(),
           text = prompt.value;
-        localStorage.setItem("workspace.pending", id);
         try {
-          await post("tasks", {
+          const request = {
             id,
             prompt: text,
             runner: runner.value,
@@ -574,8 +654,10 @@ function render() {
             deploy: deploy.checked,
             recover: recoveryRequested,
             files: selectedFiles.map((f) => f.id),
-          });
-          localStorage.removeItem("workspace.pending");
+          };
+          saveOutbox(state.owner, request);
+          await post("tasks", request);
+          clearOutbox();
           prompt.value = "";
           selectedFiles = [];
           state.busy = false;
@@ -752,17 +834,54 @@ async function sync() {
     do {
       pending = false;
       const data = await api("state");
+      const lastOwner = localStorage.getItem("workspace.owner");
+      if (lastOwner && data.owner && lastOwner !== data.owner) {
+        clearOutbox();
+        drafts.clear();
+        fileDrafts.clear();
+        selectedFiles = [];
+        state.selected = "";
+        state.detail = null;
+        localStorage.removeItem("workspace.chat");
+      }
+      if (data.owner) localStorage.setItem("workspace.owner", data.owner);
       Object.assign(state, data, { authenticated: true });
       const selected = state.selected;
       if (selected) {
         const detail = await api("task?id=" + encodeURIComponent(selected));
-        if (state.selected === selected) state.detail = detail;
-        else pending = true;
+        if (state.selected === selected) {
+          if (detail.head && detail.head !== selected) {
+            state.selected = detail.head;
+            state.detail = null;
+            pending = true;
+            localStorage.setItem("workspace.chat", detail.head);
+            history.replaceState(
+              null,
+              "",
+              "?task=" + encodeURIComponent(detail.head),
+            );
+            continue;
+          }
+          state.detail = detail;
+          if (detail.task && !state.tasks.some((t) => t.id === detail.task.id))
+            state.tasks.push(detail.task);
+        } else pending = true;
       }
       const id = localStorage.getItem("workspace.pending");
-      if (id && state.tasks.some((t) => t.id === id)) {
-        localStorage.removeItem("workspace.pending");
-        if (!state.selected) setSelected(id);
+      if (id) {
+        let received = state.tasks.find((t) => t.id === id);
+        if (!received) {
+          try {
+            received = (await api("task?id=" + encodeURIComponent(id))).task;
+          } catch {}
+        }
+        if (received) {
+          clearOutbox();
+          if (!state.selected) {
+            state.tasks.push(received);
+            setSelected(id);
+          }
+        }
       }
       if (lastRenderedView !== viewSignature()) render();
       else refreshRelativeTimes();

@@ -76,6 +76,10 @@ test("HTTP ownership isolates task history, checkpoints, approvals, files and ru
     assert.equal(uploaded.status, 201);
     assert.equal((await api("owner-b", "task?id=" + id)).status, 404);
     assert.equal(
+      (await api("owner-b", "task-events?id=" + id + "&before=1000")).status,
+      404,
+    );
+    assert.equal(
       (await api("owner-b", "approval", { id: approvalId, allow: true }))
         .status,
       404,
@@ -95,6 +99,21 @@ test("HTTP ownership isolates task history, checkpoints, approvals, files and ru
     assert.ok(!(await otherFiles.text()).includes("PRIVATE_FILE"));
     assert.deepEqual((await (await api("owner-b", "state")).json()).tasks, []);
     const own = await (await api("owner-a", "task?id=" + id)).json();
+    assert.equal(own.head, id);
+    const next = randomUUID();
+    store.add({
+      id: next,
+      previous: id,
+      owner: "owner-a",
+      runner: "runner-a",
+      provider: "codex",
+      prompt: "Next",
+      mode: "read-only",
+    });
+    assert.equal(
+      (await (await api("owner-a", "task?id=" + id)).json()).head,
+      next,
+    );
     assert.equal(own.task.prompt, "PRIVATE_TASK");
     assert.equal(own.checkpoint.summary, "PRIVATE_CHECKPOINT");
     const download = await api("owner-a", "files/" + fileId + "?download=1");

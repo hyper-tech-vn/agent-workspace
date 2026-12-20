@@ -34,7 +34,7 @@ export async function inside(root, path) {
   return target;
 }
 const secret =
-  /(^|\/)(\.git|\.ssh|\.codex|\.claude|\.gemini|node_modules|\.brain)(\/|$)|(^|\/)(\.env(?:\..*)?|.*\.(?:pem|key)|credentials[^/]*|auth\.json|.*token.*\.json|secrets?\.(?:json|ya?ml))$/i;
+  /(^|\/)(\.git|\.ssh|\.codex|\.claude|\.gemini|\.aws|\.azure|node_modules|\.brain)(\/|$)|(^|\/)(\.env(?:\..*)?|\.npmrc|\.netrc|\.pypirc|\.git-credentials|id_rsa|id_ed25519|oauth_creds\.json|.*\.(?:pem|key)|credentials[^/]*|auth\.json|.*token.*\.json|secrets?\.(?:json|ya?ml))$/i;
 export function visiblePath(path) {
   return !secret.test(path);
 }

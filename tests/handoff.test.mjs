@@ -17,6 +17,15 @@ test("one task crosses providers and returns to its own native session with only
       provider: "codex",
       mode: "read-only",
       prompt: "Implement the fixture feature",
+      files: [
+        {
+          id: "12345678-1234-1234-1234-123456789abc",
+          name: "reference.png",
+          mime: "image/png",
+          size: 80,
+          sha256: "f".repeat(64),
+        },
+      ],
     };
     store.add(first);
     store.status("one", "completed", "codex-session");
@@ -34,6 +43,8 @@ test("one task crosses providers and returns to its own native session with only
     store.add(second);
     const handoff = await prepareTurn(store, second, root);
     assert.equal(handoff.nativeId, null);
+    assert.equal(handoff.context.attachments[0].name, "reference.png");
+    assert.match(handoff.context.attachments[0].path, /\.brain\/uploads/);
     assert.equal(handoff.context.conversationId, "one");
     assert(handoff.prompt.includes("Implemented part A"));
     assert.equal(handoff.context.instructions[0].path, "AGENTS.md");

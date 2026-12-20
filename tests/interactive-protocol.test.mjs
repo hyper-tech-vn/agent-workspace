@@ -84,3 +84,41 @@ test("native MCP approval is forwarded and final Codex messages survive without 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("trusted task tools are scoped, delivery intent does not approve external MCP or native commands", async () => {
+  const { preapprovedTaskTool } =
+    await import("../server/adapters/trusted-tools.mjs");
+  assert.equal(
+    preapprovedTaskTool("task_context", { mode: "read-only" }),
+    true,
+  );
+  assert.equal(
+    preapprovedTaskTool("attachment_read", { mode: "read-only" }),
+    true,
+  );
+  assert.equal(
+    preapprovedTaskTool("git_apply", { mode: "read-only", deploy: true }),
+    false,
+  );
+  assert.equal(
+    preapprovedTaskTool("deploy_start", {
+      mode: "workspace-write",
+      deploy: false,
+    }),
+    false,
+  );
+  assert.equal(
+    preapprovedTaskTool("deploy_start", {
+      mode: "workspace-write",
+      deploy: true,
+    }),
+    true,
+  );
+  assert.equal(
+    preapprovedTaskTool("browser_run_code_unsafe", {
+      mode: "workspace-write",
+      deploy: true,
+    }),
+    false,
+  );
+});

@@ -20,12 +20,21 @@ export class Store {
       CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, payload TEXT NOT NULL, status TEXT NOT NULL, nativeId TEXT, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,taskId TEXT NOT NULL,event TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS events_task_seq ON events(taskId,seq);
       CREATE TABLE IF NOT EXISTS heads(root TEXT PRIMARY KEY,head TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS received(runner TEXT NOT NULL,seq INTEGER NOT NULL,PRIMARY KEY(runner,seq));`);
   }
   get(key) {
     const row = this.db.prepare("SELECT value FROM kv WHERE key=?").get(key);
     return row ? JSON.parse(row.value) : null;
+  }
+  deployment(root, value) {
+    this.db
+      .prepare(
+        "INSERT INTO kv VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE COALESCE(json_extract(kv.value,'$.updated'),0)<=COALESCE(json_extract(excluded.value,'$.updated'),0)",
+      )
+      .run("deployment:" + root, JSON.stringify(value));
+    return this.get("deployment:" + root);
   }
   take(key) {
     const row = this.db
@@ -194,9 +203,23 @@ export class Store {
   taskEvents(id) {
     return this.db
       .prepare(
-        "SELECT seq,taskId,event FROM events WHERE taskId=? ORDER BY seq LIMIT 10000",
+        "SELECT seq,taskId,event FROM (SELECT seq,taskId,event FROM events WHERE taskId=? ORDER BY seq DESC LIMIT 10000) ORDER BY seq",
       )
       .all(id)
+      .map((row) => ({ ...row, event: JSON.parse(row.event) }));
+  }
+  taskEventCount(id) {
+    return this.db
+      .prepare("SELECT count(*) AS n FROM events WHERE taskId=?")
+      .get(id).n;
+  }
+  earlierEvents(id, before, limit = 50) {
+    return this.db
+      .prepare(
+        "SELECT seq,taskId,event FROM events WHERE taskId=? AND seq<? ORDER BY seq DESC LIMIT ?",
+      )
+      .all(id, before, limit)
+      .reverse()
       .map((row) => ({ ...row, event: JSON.parse(row.event) }));
   }
   receive(runner, row) {
