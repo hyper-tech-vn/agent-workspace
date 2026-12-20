@@ -7,7 +7,7 @@ import {
   scryptSync,
   timingSafeEqual,
 } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { loadAssets } from "./assets.mjs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Store } from "./store.mjs";
@@ -16,6 +16,7 @@ import { OidcLogin } from "./oidc-login.mjs";
 
 process.umask(0o077);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const assets = await loadAssets(join(root, "public"));
 const port = Number(process.env.WORKSPACE_PORT || 4400),
   host = process.env.WORKSPACE_HOST || "127.0.0.1";
 const origin = new URL(
@@ -473,28 +474,23 @@ const server = createServer(async (req, res) => {
       });
       return;
     }
-    const assets = {
-      "/": "index.html",
-      "/app.js": "app.js",
-      "/style.css": "style.css",
-      "/panels.js": "panels.js",
-      "/usage.js": "usage.js",
-      "/recovery.js": "recovery.js",
-    };
-    const name = assets[url.pathname];
-    if (!name) return json(res, 404, { error: "Not found" });
+    const asset = assets.get(url.pathname);
+    if (!asset) return json(res, 404, { error: "Not found" });
+    const { name, body, immutable } = asset;
     res.writeHead(200, {
       "Content-Type": name.endsWith(".css")
         ? "text/css"
         : name.endsWith(".js")
           ? "text/javascript"
           : "text/html",
-      "Cache-Control": "no-cache",
+      "Cache-Control": immutable
+        ? "public, max-age=31536000, immutable"
+        : "no-store",
       "Content-Security-Policy":
         "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'",
       "X-Content-Type-Options": "nosniff",
     });
-    res.end(await readFile(join(root, "public", name)));
+    res.end(body);
   } catch {
     if (!res.headersSent) json(res, 400, { error: "Request failed" });
     else res.destroy();

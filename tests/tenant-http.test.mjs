@@ -32,6 +32,20 @@ test("HTTP ownership isolates task history, checkpoints, approvals, files and ru
       } catch {}
       await new Promise((r) => setTimeout(r, 30));
     }
+    const shell = await fetch(origin);
+    assert.equal(shell.headers.get("cache-control"), "no-store");
+    const appPath = (await shell.text()).match(/src="([^"]+app.js)"/)[1];
+    assert.match(appPath, /^\/assets\/[a-f0-9]{64}\/app.js$/);
+    const asset = await fetch(origin + appPath);
+    assert.equal(asset.status, 200);
+    assert.equal(
+      asset.headers.get("cache-control"),
+      "public, max-age=31536000, immutable",
+    );
+    assert.equal(
+      (await fetch(origin + "/app.js")).headers.get("cache-control"),
+      "no-store",
+    );
     store = new Store(join(root, "hub.sqlite"));
     for (const owner of ["owner-a", "owner-b"])
       store.set("session:" + hash(owner), {
