@@ -1,3 +1,4 @@
+import { selectAcpModel } from "./acp-model.mjs";
 import { nativeQuotaFailure } from "../provider-routing.mjs";
 import { preapprovedTaskTool } from "./trusted-tools.mjs";
 import { Rpc } from "./rpc.mjs";
@@ -106,19 +107,16 @@ export async function antigravityTurn(
         env: [],
       })),
     };
+    let opened;
     if (sessionId) {
       if (!init.agentCapabilities?.loadSession)
         throw Error(
           "Native agent cannot load this session; explicit fresh context is required",
         );
-      const opened = await rpc.call(
-        "session/load",
-        { ...params, sessionId },
-        60000,
-      );
+      opened = await rpc.call("session/load", { ...params, sessionId }, 60000);
       actualModel = opened.models?.currentModelId;
     } else {
-      const opened = await rpc.call("session/new", params, 60000);
+      opened = await rpc.call("session/new", params, 60000);
       sessionId = opened.sessionId;
       actualModel = opened.models?.currentModelId;
     }
@@ -127,6 +125,7 @@ export async function antigravityTurn(
     // Only advertised modes are selected; native permission requests stay interactive.
     const mode = task.mode === "read-only" ? "plan" : "accept-edits";
     await rpc.call("session/set_mode", { sessionId, modeId: mode });
+    actualModel = await selectAcpModel(rpc, sessionId, opened, task.model);
     const prompt = [{ type: "text", text: task.prompt }];
     for (const f of task.attachments || [])
       if (f.mime.startsWith("image/")) {
