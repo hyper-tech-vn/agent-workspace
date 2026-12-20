@@ -17,6 +17,15 @@ let source,
   pending = false,
   refreshTimer;
 const drafts = new Map();
+let lastRenderedView = null;
+const viewSignature = () =>
+  JSON.stringify([state, localStorage.getItem("workspace.pending")]);
+function refreshRelativeTimes() {
+  for (const label of document.querySelectorAll("[data-created]")) {
+    const text = `${label.dataset.provider} · ${relative(Number(label.dataset.created))}`;
+    if (label.textContent !== text) label.textContent = text;
+  }
+}
 const el = (tag, attrs = {}, ...children) => {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(attrs)) {
@@ -138,6 +147,7 @@ function select(label, items, value) {
 }
 function render() {
   if (!state.authenticated) return;
+  lastRenderedView = viewSignature();
   const focused = document.activeElement,
     focusId = focused?.id,
     selection =
@@ -188,7 +198,11 @@ function render() {
       button(
         [
           el("span", {}, item.prompt.slice(0, 60)),
-          el("small", {}, `${item.provider} · ${relative(item.created)}`),
+          el(
+            "small",
+            { "data-created": item.created, "data-provider": item.provider },
+            `${item.provider} · ${relative(item.created)}`,
+          ),
         ],
         () => setSelected(item.id),
         { class: "chat " + (item.id === state.selected ? "selected" : "") },
@@ -567,7 +581,8 @@ async function sync() {
         localStorage.removeItem("workspace.pending");
         if (!state.selected) setSelected(id);
       }
-      render();
+      if (lastRenderedView !== viewSignature()) render();
+      else refreshRelativeTimes();
     } while (pending);
   } catch {
   } finally {

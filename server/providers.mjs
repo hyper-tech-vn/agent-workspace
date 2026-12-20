@@ -223,7 +223,11 @@ export function runNative(task, cwd, event) {
       return;
     }
     try {
-      for (const item of project(task.provider, JSON.parse(line))) {
+      const row = JSON.parse(line);
+      // One turn per process: let the native stream drain before sending EOF.
+      if (task.provider === "antigravity" && row.event === "result")
+        child.stdin.end();
+      for (const item of project(task.provider, row)) {
         if (item.type === "native" && item.id) nativeId = item.id;
         if (item.type === "error") failed = true;
         event(item);
@@ -262,12 +266,12 @@ export function runNative(task, cwd, event) {
     );
   });
   child.stdin.on("error", () => {});
-  child.stdin.end(
-    task.provider === "antigravity"
-      ? JSON.stringify({ event: "user", message: { content: task.prompt } }) +
-          "\n"
-      : task.prompt,
-  );
+  if (task.provider === "antigravity") {
+    child.stdin.write(
+      JSON.stringify({ event: "user", message: { content: task.prompt } }) +
+        "\n",
+    );
+  } else child.stdin.end(task.prompt);
   return {
     done,
     stop() {
