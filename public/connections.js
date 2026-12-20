@@ -40,7 +40,11 @@ export async function openConnections(
     control = (action, args = {}) => post("control", { runner, action, args });
   const error = el("p", { class: "error", role: "alert" }),
     account = el("p", { role: "status" }, "Checking native GitHub account…"),
-    details = el("div"),
+    details = el(
+      "details",
+      {},
+      el("summary", {}, "Runner folders & connection details"),
+    ),
     progress = el("pre", { class: "file-preview", role: "status" }),
     jobs = el("div");
   let closed = false,
@@ -150,6 +154,7 @@ export async function openConnections(
         ? "GitHub account on runner: " + status.account.login
         : "Unable to verify GitHub account on this runner. Check native CLI sign-in and network.";
       details.replaceChildren(
+        el("summary", {}, "Runner folders & connection details"),
         el("p", {}, status.note),
         el("p", {}, "Allowed folder roots: " + status.roots.join(", ")),
       );
@@ -217,7 +222,7 @@ export async function openConnections(
     el(
       "p",
       {},
-      "Choose an existing folder, a Git repository or a parent containing repositories. Plain-folder edits use the original files; Git is not initialized automatically. Existing branches and uncommitted work stay intact.",
+      "Use a folder on this runner. Original files and Git changes stay intact; Git is not initialized automatically.",
     ),
     el("div", { class: "panel-toolbar" }, folder, folderButton),
     github,

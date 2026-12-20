@@ -531,3 +531,4 @@ dialog input {
 .repository-choice input { flex: 0 0 auto; margin-top: .25rem; }
 .repository-choice small { display: block; opacity: .7; }
 .panel-toolbar input[aria-label="Folder on runner"] { flex: 1 1 16rem; min-width: 0; }
+.panel-body p, .panel-body small { overflow-wrap: anywhere; }
