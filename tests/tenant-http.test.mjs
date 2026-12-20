@@ -76,6 +76,10 @@ test("HTTP ownership isolates task history, checkpoints, approvals, files and ru
     assert.equal(uploaded.status, 201);
     assert.equal((await api("owner-b", "task?id=" + id)).status, 404);
     assert.equal(
+      (await api("owner-b", "task-events?id=" + id + "&before=1000")).status,
+      404,
+    );
+    assert.equal(
       (await api("owner-b", "approval", { id: approvalId, allow: true }))
         .status,
       404,

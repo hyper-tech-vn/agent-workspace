@@ -409,6 +409,16 @@ const server = createServer(async (req, res) => {
       notify();
       return json(res, 202, store.task(task.id));
     }
+    if (url.pathname === "/api/task-events") {
+      const task = store.task(url.searchParams.get("id"));
+      if (!owns(task, actor))
+        return json(res, 404, { error: "Task not found" });
+      const before = Number(url.searchParams.get("before"));
+      if (!Number.isSafeInteger(before) || before <= 0)
+        return json(res, 400, { error: "Invalid event cursor" });
+      const events = store.earlierEvents(task.id, before);
+      return json(res, 200, { events, before: events[0]?.seq || null });
+    }
     if (url.pathname === "/api/task") {
       const task = store.task(url.searchParams.get("id")),
         history = [];
@@ -421,6 +431,7 @@ const server = createServer(async (req, res) => {
         history.unshift({
           task: current,
           events: store.taskEvents(current.id),
+          eventsTruncated: store.taskEventCount(current.id) > 10000,
         });
         current = current.previous ? store.task(current.previous) : null;
       }
@@ -620,6 +631,8 @@ wss.on("connection", (socket, req) => {
               "checkpoint:" + task.conversationId,
               row.event.checkpoint,
             );
+          if (row.event?.type === "deploy-receipt")
+            store.patchTask(task.id, { deployment: row.event.deployment });
           if (row.event?.type === "workspace")
             store.patchTask(task.id, { workspace: row.event.workspace });
           after = Math.max(after, row.seq);

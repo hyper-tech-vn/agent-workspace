@@ -209,7 +209,11 @@ try {
     updated: Date.now(),
     toolReceipts: events
       .map((r) => r.event)
-      .filter((e) => ["tool-result", "git-result", "artifact"].includes(e.type))
+      .filter((e) =>
+        ["tool-result", "git-result", "artifact", "deploy-receipt"].includes(
+          e.type,
+        ),
+      )
       .slice(-12)
       .map((e) => ({ ...e, ...(e.text ? { text: e.text.slice(-1500) } : {}) })),
   };

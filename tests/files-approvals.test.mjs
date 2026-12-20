@@ -13,6 +13,10 @@ test("uploads are idempotent, reject cross-owner races, and do not inline SVG", 
     files = new Files(join(root, "files"), store),
     id = randomUUID();
   try {
+    await assert.rejects(
+      files.put("owner-a", randomUUID(), ".npmrc", Buffer.from("private")),
+      /credential/,
+    );
     const bytes = Buffer.from('<svg onload="alert(1)"/>');
     const results = await Promise.allSettled([
       files.put("owner-a", id, "image.svg", bytes),

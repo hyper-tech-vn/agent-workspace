@@ -342,6 +342,53 @@ function render() {
     for (const turn of chain) {
       const item = turn.task;
       messages.append(el("article", { class: "user-message" }, item.prompt));
+      if (turn.eventsTruncated)
+        messages.append(
+          button("View earlier activity", () => {
+            const dialog = el("dialog", { class: "panel-dialog" }),
+              body = el("section", { class: "panel-body" }),
+              close = button("Close", () => dialog.close());
+            let before = turn.events[0]?.seq;
+            const load = button("Load earlier", async () => {
+              load.disabled = true;
+              try {
+                const data = await api(
+                  "task-events?id=" +
+                    encodeURIComponent(item.id) +
+                    "&before=" +
+                    before,
+                );
+                for (const row of [...data.events].reverse())
+                  body.prepend(
+                    el(
+                      "pre",
+                      { class: "file-preview" },
+                      JSON.stringify(row.event, null, 2),
+                    ),
+                  );
+                before = data.before;
+                load.disabled = !before;
+              } catch (error) {
+                body.append(el("p", { class: "error" }, error.message));
+              }
+            });
+            dialog.append(
+              el(
+                "header",
+                {},
+                el("strong", {}, "Durable earlier activity"),
+                close,
+              ),
+              load,
+              body,
+            );
+            dialog.addEventListener("close", () => dialog.remove());
+            document.body.append(dialog);
+            dialog.showModal();
+            load.click();
+          }),
+        );
+
       if (item.files?.length)
         messages.append(
           el("div", { class: "files-row" }, ...item.files.map(fileCard)),
@@ -366,6 +413,19 @@ function render() {
             ),
           );
       }
+      if (item.deployment)
+        messages.append(
+          el(
+            "details",
+            {},
+            el("summary", {}, "Deploy · " + item.deployment.status),
+            el(
+              "pre",
+              { class: "file-preview" },
+              JSON.stringify(item.deployment, null, 2),
+            ),
+          ),
+        );
       for (const row of turn.events)
         if (row.event.type === "artifact")
           messages.append(fileCard(row.event.file));

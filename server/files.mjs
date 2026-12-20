@@ -56,6 +56,8 @@ export class Files {
       basename(String(name))
         .replace(/[\x00-\x1f\x7f]/g, "")
         .slice(0, 180) || "file";
+    if (!visiblePath(name))
+      throw Error("Private credential files are not accepted as attachments");
     const sha256 = createHash("sha256").update(data).digest("hex"),
       old = this.store.get("file:" + id);
     if (old) {
