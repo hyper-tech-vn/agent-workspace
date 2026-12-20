@@ -267,6 +267,7 @@ async function pollDeployments() {
         "building",
         "deploying",
         "waiting-approval",
+        "waiting-admission",
       ].includes(prior.status)
     )
       continue;
