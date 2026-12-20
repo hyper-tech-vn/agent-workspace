@@ -1,3 +1,9 @@
+import {
+  fileCard,
+  approvalCard,
+  openWorkspace,
+  openBrowser,
+} from "./panels.js";
 const root = document.querySelector("#app");
 const state = {
   runners: [],
@@ -17,6 +23,9 @@ let source,
   pending = false,
   refreshTimer;
 const drafts = new Map();
+const fileDrafts = new Map();
+let selectedFiles = [],
+  recoveryRequested = false;
 let lastRenderedView = null;
 const viewSignature = () =>
   JSON.stringify([state, localStorage.getItem("workspace.pending")]);
@@ -127,10 +136,17 @@ function login() {
 function setSelected(id) {
   const input = document.querySelector("#prompt");
   drafts.set(state.selected, input?.value || "");
+  fileDrafts.set(state.selected, selectedFiles);
+  selectedFiles = fileDrafts.get(id) || [];
+  recoveryRequested = false;
   if (input) input.value = drafts.get(id) || "";
   const provider = document.querySelector("#provider"),
     task = state.tasks.find((t) => t.id === id);
   if (provider && task) provider.value = task.provider;
+  if (!id) {
+    const toggle = document.querySelector("#deploy-on-complete");
+    if (toggle) toggle.checked = false;
+  }
   state.selected = id;
   localStorage.setItem("workspace.chat", id);
   history.replaceState(null, "", id ? "?task=" + encodeURIComponent(id) : "/");
@@ -163,6 +179,12 @@ function render() {
         oldMessages.clientHeight <
         80;
   const savedDraft = document.querySelector("#prompt")?.value || "";
+  const existingDeploy = document.querySelector("#deploy-on-complete");
+  const oldDeploy =
+      existingDeploy?.dataset.chat === (state.selected || "")
+        ? existingDeploy.checked
+        : undefined,
+    oldProject = document.querySelector("#project")?.value;
   const oldRunner = document.querySelector("#runner")?.value,
     oldProvider = document.querySelector("#provider")?.value,
     oldMode = document.querySelector("#mode")?.value;
@@ -232,6 +254,12 @@ function render() {
         `${state.runners.filter((r) => r.online).length} runners online`,
       ),
       themePicker(),
+      button("Sign out", async () => {
+        await post("logout", {});
+        state.authenticated = false;
+        selectedFiles = [];
+        login();
+      }),
     ),
   );
   const title = task ? task.prompt.slice(0, 80) : "New conversation";
@@ -313,6 +341,10 @@ function render() {
     for (const turn of chain) {
       const item = turn.task;
       messages.append(el("article", { class: "user-message" }, item.prompt));
+      if (item.files?.length)
+        messages.append(
+          el("div", { class: "files-row" }, ...item.files.map(fileCard)),
+        );
       let answer = "",
         activities = [];
       for (const row of turn.events) {
@@ -333,6 +365,9 @@ function render() {
             ),
           );
       }
+      for (const row of turn.events)
+        if (row.event.type === "artifact")
+          messages.append(fileCard(row.event.file));
       if (activities.length)
         messages.append(
           el(
@@ -358,15 +393,38 @@ function render() {
         el(
           "p",
           { class: "task-status" },
-          ["queued", "running"].includes(item.status)
+          ["queued", "running", "waiting-approval"].includes(item.status)
             ? "◌ Running on your machine. You can close this page."
             : item.status === "uncertain"
-              ? "Runner restarted. Check native history; this task was not replayed."
+              ? "Worker interrupted. Inspect the checkpoint before continuing; no action was replayed."
               : item.status,
         ),
       );
     }
   }
+  for (const a of detail?.approvals || [])
+    messages.append(approvalCard(a, post, sync));
+  if (detail?.checkpoint)
+    messages.append(
+      el(
+        "details",
+        {},
+        el("summary", {}, "Durable checkpoint"),
+        el("pre", {}, JSON.stringify(detail.checkpoint, null, 2)),
+      ),
+    );
+  if (task?.status === "uncertain")
+    messages.append(
+      button("Continue from checkpoint", () => {
+        recoveryRequested = true;
+        const field = document.querySelector("#prompt");
+        field.value =
+          "Reconcile the interrupted run using the checkpoint, Git state and native receipts before continuing. Do not repeat unverified external writes.";
+        field.focus();
+        const send = document.querySelector(".send");
+        if (send) send.disabled = false;
+      }),
+    );
   main.append(messages);
   const runner = select(
     "Runner",
@@ -387,6 +445,32 @@ function render() {
   }
   fillProviders();
   runner.addEventListener("change", fillProviders);
+  const project = select(
+    "Repository",
+    task && !task.project
+      ? [["", "Legacy workspace"]]
+      : (state.runners.find((r) => r.id === runner.value)?.projects || []).map(
+          (p) => [p.id, p.name],
+        ),
+    task?.project || oldProject,
+  );
+  project.id = "project";
+  if (task) project.disabled = true;
+  runner.addEventListener("change", () => {
+    if (task) return;
+    project.replaceChildren(
+      ...(state.runners.find((r) => r.id === runner.value)?.projects || []).map(
+        (p) => el("option", { value: p.id }, p.name),
+      ),
+    );
+  });
+  const deploy = el("input", {
+    type: "checkbox",
+    id: "deploy-on-complete",
+    "aria-label": "Deploy khi hoàn tất",
+    "data-chat": state.selected || "",
+  });
+  deploy.checked = oldDeploy ?? task?.deploy ?? false;
   const mode = select(
     "Permissions",
     [
@@ -396,11 +480,28 @@ function render() {
     task?.mode || oldMode,
   );
   mode.id = "mode";
+  const updateDeploy = () => {
+    const profile = state.runners
+      .find((r) => r.id === runner.value)
+      ?.projects?.find((p) => p.id === project.value);
+    deploy.disabled = mode.value !== "workspace-write" || !profile?.deploy;
+    deploy.title = deploy.disabled
+      ? "Choose an editable repository with deployment configured"
+      : "Run tests, push, follow release gates and verify production";
+    if (deploy.disabled) deploy.checked = false;
+  };
+  mode.addEventListener("change", updateDeploy);
+  project.addEventListener("change", updateDeploy);
+  runner.addEventListener("change", updateDeploy);
+  updateDeploy();
   if (task) {
     runner.disabled = true;
-    provider.disabled = !["completed", "failed", "cancelled"].includes(
-      task.status,
-    );
+    provider.disabled = ![
+      "completed",
+      "failed",
+      "cancelled",
+      "uncertain",
+    ].includes(task.status);
     mode.disabled = true;
   }
   const prompt = el("textarea", {
@@ -444,9 +545,14 @@ function render() {
             provider: provider.value,
             mode: mode.value,
             previous: task?.id,
+            project: project.value || undefined,
+            deploy: deploy.checked,
+            recover: recoveryRequested,
+            files: selectedFiles.map((f) => f.id),
           });
           localStorage.removeItem("workspace.pending");
           prompt.value = "";
+          selectedFiles = [];
           state.busy = false;
           setSelected(id);
         } catch (e) {
@@ -460,11 +566,33 @@ function render() {
     prompt,
     el(
       "div",
+      { class: "files-row" },
+      ...selectedFiles.map((f) =>
+        el(
+          "div",
+          {},
+          fileCard(f),
+          button("Remove", () => {
+            selectedFiles = selectedFiles.filter((x) => x.id !== f.id);
+            render();
+          }),
+        ),
+      ),
+    ),
+    el(
+      "div",
       { class: "composer-tools" },
       runner,
+      project,
       provider,
       mode,
-      task && ["queued", "running"].includes(task.status)
+      el("label", { class: "deploy-toggle" }, deploy, "Deploy khi hoàn tất"),
+      button("Attach", () => document.querySelector("#file-upload").click()),
+      button("Workspace", () => openWorkspace(post, runner.value)),
+      state.runners.find((r) => r.id === runner.value)?.browser
+        ? button("Browser", () => openBrowser(post, runner.value))
+        : null,
+      task && ["queued", "running", "waiting-approval"].includes(task.status)
         ? button("Stop", () => post("stop", { id: task.id }))
         : null,
       submit,
@@ -473,9 +601,38 @@ function render() {
     el(
       "small",
       { class: "muted" },
-      "Native login, instructions and tools stay on the runner. CLI permission prompts are not yet supported in this preview.",
+      "Native login stays on the runner. Review supported permission requests here; deployment follows repository release gates.",
     ),
   );
+  const upload = el("input", {
+    type: "file",
+    id: "file-upload",
+    multiple: "",
+    "aria-label": "Attach files",
+    hidden: "",
+  });
+  upload.addEventListener("change", async () => {
+    try {
+      for (const file of [...upload.files].slice(
+        0,
+        10 - selectedFiles.length,
+      )) {
+        const id = crypto.randomUUID();
+        const response = await fetch(
+          "/api/files?id=" + id + "&name=" + encodeURIComponent(file.name),
+          { method: "POST", body: file, signal: AbortSignal.timeout(900000) },
+        );
+        const data = await response.json();
+        if (!response.ok)
+          throw Error(data.error || "Upload was not acknowledged");
+        selectedFiles.push(data);
+      }
+      render();
+    } catch (e) {
+      error.textContent = e.message;
+    }
+  });
+  form.append(upload);
   prompt.addEventListener("keydown", (e) => {
     if (
       e.key === "Enter" &&

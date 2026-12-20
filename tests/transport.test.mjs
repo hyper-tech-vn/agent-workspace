@@ -26,7 +26,7 @@ if(process.argv.includes('--version')){console.log('fixture 1');process.exit(0);
 let prompt='';for await(const chunk of process.stdin)prompt+=chunk;
 fs.appendFileSync(process.env.FIXTURE_CALLS,'1\\n');
 console.log(JSON.stringify({type:'thread.started',thread_id:'native-fixture'}));
-await new Promise(r=>setTimeout(r,1800));
+await new Promise(r=>setTimeout(r,6500));
 console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'FIXTURE_DONE'}}));
 console.log(JSON.stringify({type:'turn.completed',usage:{}}));
 `;
@@ -92,6 +92,8 @@ console.log(JSON.stringify({type:'turn.completed',usage:{}}));
       403,
     );
     runner = start("server/runner.mjs", [
+      "--protocol",
+      "print",
       "--hub",
       origin,
       "--workspace",
@@ -122,6 +124,11 @@ console.log(JSON.stringify({type:'turn.completed',usage:{}}));
       const d = await (await api("task?id=" + task.id)).json();
       return d.task?.status === "running";
     });
+    runner.kill("SIGTERM");
+    await new Promise(r=>runner.once("exit",r));
+    runner=start("server/runner.mjs",["--protocol","print","--hub",origin,"--workspace",root,"--state",join(root,"runner")]);
+    await until(async()=>{const s=await(await api("state")).json();return s.runners.some(r=>r.online);});
+    assert.notEqual((await(await api("task?id="+task.id)).json()).task.status,"uncertain");
     hub.kill("SIGTERM");
     await new Promise((r) => hub.once("exit", r));
     hub = start("server/hub.mjs");

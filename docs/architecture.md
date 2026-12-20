@@ -1,9 +1,52 @@
 # Architecture
 
-The hub authenticates a single owner, stores display events and task dispatch receipts, and serves a responsive web client. A runner makes an outbound WebSocket connection from a developer machine. Pairing requires a short-lived code shown in the runner terminal and entered in an authenticated web session. The runner receives its own revocable connection token over that socket; native provider credentials never leave the machine.
+The authenticated hub stores owner-scoped tasks, display events, approvals,
+checkpoints and files. A native runner connects outbound over TLS. Pairing uses a
+short-lived, one-use code; the resulting revocable runner token remains in private
+runner state. Native CLI authentication stays on the runner and is never imported
+into the web client. OIDC supports explicitly configured identities, with each
+identity requiring its own Unix user, native home and paired runner. An existing
+installation retains its original owner and sessions during migration.
 
-Each logical task belongs to one runner and workspace, with provider-specific native sessions underneath. Provider switching at stopped turn boundaries transfers the task goal, visible outcomes and shared instruction/skill references. Returning to a provider resumes its own native session with only the intervening context. A transactional task head prevents two clients from continuing the same old checkpoint. Theme changes only affect appearance. See provider-handoff.md for the architecture and research sources.
+Each configured repository exposes a protected main worktree and separate feature
+worktrees under its workspace directory. A conversation retains one feature
+worktree across provider changes. The web Workspace panel browses both kinds and
+prepares explicit, one-use Git plans. See [Git rules](git-workspaces.md).
 
-Task IDs are unique and persisted before execution. Repeated delivery of the same ID returns existing state. Browser or hub disconnect does not terminate CLI processes. Runner events are stored locally and replayed by sequence after reconnect. Runner process restart marks unfinished tasks uncertain; it does not rerun them.
+The coordinator handles connection and event replay; independent job workers own
+native turns and their SQLite journals. Generic local runners detach those workers.
+Service deployments must use an independent worker supervisor: merely detaching a
+process does not survive a systemd control-group restart. A trusted jobLauncher
+implements `start UUID` and `status UUID` (printing `active` when live). Preserve
+worker cgroups across coordinator deployments and bound aggregate native resources.
+A missing worker becomes uncertain and requires explicit checkpoint recovery; no
+native operation is silently rerun. Repeated delivery of the same task ID returns
+its persisted receipt.
 
-Initial adapters use official non-interactive CLI protocols. Approval behavior differs by provider and is shown explicitly; unsupported capabilities must remain disabled. Native instructions, skills, MCP configuration and account selection remain under the native CLI. Do not pretend that a CLI print adapter has the full approval/browser capabilities of an app-server or ACP adapter.
+Codex uses app-server, Claude uses the official Agent SDK with the installed
+native CLI, and Antigravity uses ACP. Permission requests become durable web
+approvals, including Codex MCP elicitation. Decisions are scoped to a task and
+consumed once. Unsupported native requests are declined. Native session IDs stay
+provider-specific. Returning to a provider resumes its own session while shared
+checkpoint/context tools provide the intervening work; the context prefix has a
+bounded budget and references omitted history and skills instead of discarding
+them. Theme changes only affect appearance.
+
+Images and files use authenticated, owner-scoped APIs. Assigned inputs are hash
+verified by the worker. Agents publish workspace artifacts through shared MCP;
+private paths and workspace escapes are rejected. The client previews images,
+opens a zoomable viewer and downloads through authenticated routes. Per-file and
+owner quotas bound storage. Browser control is a separately configured trusted
+driver, whose native manual-control lease must also be respected by agent MCP.
+
+Deploy when finished is OFF for new conversations. It is available for editable
+repositories with a configured trusted delivery profile. ON adds the repository's
+normal test, feature push, PR/release, rollout monitoring and production acceptance
+workflow. It does not replace or approve enforced reviewer/environment gates, and
+a completed agent turn is not proof of a deployment. Keep the exact source/image
+receipts and current/previous rollback state in the deployment platform.
+
+An owner runner is a trusted coding environment. Separate hub state, Unix users,
+credentials and resource pools before allowing unrelated owners; a client-supplied
+runner identifier is not an OS sandbox. The web does not advertise a generic
+untrusted multi-tenant execution service.
