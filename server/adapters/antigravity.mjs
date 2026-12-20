@@ -11,11 +11,26 @@ export async function antigravityTurn(
     cwd,
     { jsonrpc: true },
   );
-  let sessionId = task.nativeId,
+  let actualModel,
+    sessionId = task.nativeId,
     replaying = true;
   rpc.on("notification", (row) => {
-    if (replaying || row.method !== "session/update") return;
+    if (row.method !== "session/update") return;
     const u = row.params?.update;
+    if (u?.sessionUpdate === "usage_update")
+      emit({
+        type: "provider-usage",
+        provider: "antigravity",
+        context: {
+          model: actualModel,
+          usedTokens: typeof u.used === "number" ? u.used : null,
+          limitTokens: typeof u.size === "number" ? u.size : null,
+          source: "Antigravity native ACP usage_update",
+          precision: "native",
+          observedAt: Date.now(),
+        },
+      });
+    if (replaying) return;
     if (
       u?.sessionUpdate === "agent_message_chunk" &&
       u.content?.type === "text"
@@ -82,8 +97,17 @@ export async function antigravityTurn(
         throw Error(
           "Native agent cannot load this session; explicit fresh context is required",
         );
-      await rpc.call("session/load", { ...params, sessionId }, 60000);
-    } else sessionId = (await rpc.call("session/new", params, 60000)).sessionId;
+      const opened = await rpc.call(
+        "session/load",
+        { ...params, sessionId },
+        60000,
+      );
+      actualModel = opened.models?.currentModelId;
+    } else {
+      const opened = await rpc.call("session/new", params, 60000);
+      sessionId = opened.sessionId;
+      actualModel = opened.models?.currentModelId;
+    }
     emit({ type: "native", id: sessionId });
     replaying = false;
     // Only advertised modes are selected; native permission requests stay interactive.

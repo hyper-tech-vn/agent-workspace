@@ -464,6 +464,7 @@ const server = createServer(async (req, res) => {
       "/app.js": "app.js",
       "/style.css": "style.css",
       "/panels.js": "panels.js",
+      "/usage.js": "usage.js",
     };
     const name = assets[url.pathname];
     if (!name) return json(res, 404, { error: "Not found" });

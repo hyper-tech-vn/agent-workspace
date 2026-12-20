@@ -1,7 +1,14 @@
 import WebSocket from "ws";
 import { homedir, hostname } from "node:os";
 import { join, resolve, basename, dirname } from "node:path";
-import { realpath, readFile, writeFile, mkdir, chmod } from "node:fs/promises";
+import {
+  realpath,
+  readFile,
+  writeFile,
+  mkdir,
+  chmod,
+  rename,
+} from "node:fs/promises";
 import { randomUUID, createHash } from "node:crypto";
 import { spawnSync, spawn, execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -77,7 +84,9 @@ else {
 }
 config = { ...config, legacyCwd: cwd };
 const effectiveConfig = join(state, "effective-config.json");
-await writeFile(effectiveConfig, JSON.stringify(config), { mode: 0o600 });
+const nextConfig = effectiveConfig + "." + randomUUID() + ".tmp";
+await writeFile(nextConfig, JSON.stringify(config), { mode: 0o600 });
+await rename(nextConfig, effectiveConfig);
 const identity = store.get("identity") || {
   id: randomUUID(),
   name: arg("--name", basename(cwd)),

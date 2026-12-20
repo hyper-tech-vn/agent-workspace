@@ -1,3 +1,4 @@
+import { usageWidget } from "./usage.js";
 import {
   fileCard,
   approvalCard,
@@ -504,6 +505,30 @@ function render() {
     ].includes(task.status);
     mode.disabled = true;
   }
+  const metering = el("div");
+  const updateMetering = () =>
+    metering.replaceChildren(
+      usageWidget(post, {
+        runner: runner.value,
+        provider: provider.value,
+        taskId: task?.id,
+        context: (detail?.history || [])
+          .flatMap((h) => h.events || [])
+          .concat(detail?.events || [])
+          .map((r) => r.event)
+          .filter(
+            (e) =>
+              e.type === "provider-usage" &&
+              e.provider === provider.value &&
+              e.context,
+          )
+          .map((e) => e.context)
+          .sort((a, b) => b.observedAt - a.observedAt)[0],
+      }),
+    );
+  provider.addEventListener("change", updateMetering);
+  runner.addEventListener("change", updateMetering);
+  updateMetering();
   const prompt = el("textarea", {
     id: "prompt",
     placeholder: "Describe a task…",
@@ -598,6 +623,7 @@ function render() {
       submit,
     ),
     error,
+    metering,
     el(
       "small",
       { class: "muted" },

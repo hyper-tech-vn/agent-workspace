@@ -1,3 +1,8 @@
+import {
+  claudeContext,
+  claudeRateLimit,
+  claudeStructuredUsage,
+} from "../usage.mjs";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { execFileSync } from "node:child_process";
 import { nativeEnvironment } from "./rpc.mjs";
@@ -83,8 +88,39 @@ export async function claudeTurn(task, cwd, { emit, approval, signal, mcp }) {
       parent_tool_use_id: null,
     };
   }
+  let lastContext = 0;
+  const native = query({ prompt: prompt(), options });
   try {
-    for await (const row of query({ prompt: prompt(), options })) {
+    for await (const row of native) {
+      if (row.type === "rate_limit_event")
+        emit({
+          type: "provider-usage",
+          ...claudeRateLimit(row.rate_limit_info),
+        });
+      if (row.type === "assistant" && Date.now() - lastContext > 5000) {
+        lastContext = Date.now();
+        try {
+          emit({
+            type: "provider-usage",
+            provider: "claude",
+            context: claudeContext(
+              await native.getContextUsage({ detail: "summary" }),
+            ),
+          });
+        } catch {}
+      }
+      if (row.type === "system" && row.subtype === "init") {
+        try {
+          emit({
+            type: "provider-usage",
+            ...claudeStructuredUsage(
+              await native.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET(
+                { skipBehaviors: true },
+              ),
+            ),
+          });
+        } catch {}
+      }
       if (row.session_id && row.session_id !== nativeId) {
         nativeId = row.session_id;
         emit({ type: "native", id: nativeId });

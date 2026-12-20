@@ -1,3 +1,4 @@
+import { codexUsage } from "../usage.mjs";
 import { Rpc } from "./rpc.mjs";
 export async function codexTurn(task, cwd, { emit, approval, signal, mcp }) {
   const allMcp = {
@@ -11,7 +12,8 @@ export async function codexTurn(task, cwd, { emit, approval, signal, mcp }) {
     `mcp_servers.${name}.args=${JSON.stringify(value.args)}`,
   ]);
   const rpc = new Rpc("codex", [...extra, "app-server"], cwd);
-  let threadId = task.nativeId,
+  let actualModel,
+    threadId = task.nativeId,
     turnId,
     replaying = false,
     settled = false;
@@ -24,8 +26,27 @@ export async function codexTurn(task, cwd, { emit, approval, signal, mcp }) {
       }
     });
     rpc.on("notification", (row) => {
-      if (replaying) return;
       const p = row.params || {};
+      if (row.method === "account/rateLimits/updated")
+        emit({ type: "provider-usage", ...codexUsage(p) });
+      if (
+        row.method === "thread/tokenUsage/updated" &&
+        (!p.threadId || p.threadId === threadId)
+      )
+        emit({
+          type: "provider-usage",
+          provider: "codex",
+          context: {
+            model: actualModel,
+            usedTokens: p.tokenUsage?.last?.totalTokens ?? null,
+            limitTokens: p.tokenUsage?.modelContextWindow ?? null,
+            cumulativeTokens: p.tokenUsage?.total?.totalTokens ?? null,
+            source: "Codex native last request token usage",
+            precision: "native",
+            observedAt: Date.now(),
+          },
+        });
+      if (replaying) return;
       if (p.threadId && p.threadId !== threadId) return;
       if (row.method === "turn/started") turnId = p.turn?.id;
       if (row.method === "item/agentMessage/delta") {
@@ -174,6 +195,7 @@ export async function codexTurn(task, cwd, { emit, approval, signal, mcp }) {
       ...(threadId ? { threadId } : {}),
     });
     threadId = opened.thread.id;
+    actualModel = opened.thread.model;
     replaying = false;
     emit({ type: "native", id: threadId });
     const input = [

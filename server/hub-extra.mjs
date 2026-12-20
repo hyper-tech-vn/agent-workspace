@@ -130,6 +130,7 @@ export class HubExtra {
       const data = JSON.parse((await body(req, 200000)).toString());
       if (
         ![
+          "usage",
           "workspaces",
           "browse",
           "git-status",

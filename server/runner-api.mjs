@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { readUsage } from "./usage.mjs";
 import { Projects } from "./projects.mjs";
 export async function driver(command, input) {
   if (!Array.isArray(command) || !command.length)
@@ -31,6 +32,32 @@ export async function driver(command, input) {
 export async function runnerAction(config, store, action, args) {
   const projects = new Projects(config, store);
   switch (action) {
+    case "usage": {
+      const selected = args.taskId ? store.task(args.taskId) : null;
+      const native = selected
+        ? store
+            .history(selected.id)
+            .reverse()
+            .find((t) => t.provider === args.provider && t.nativeId)
+        : null;
+      const snapshot = await readUsage(args.provider, config.legacyCwd, {
+        threadId: args.provider === "codex" ? native?.nativeId : undefined,
+        force: args.force === true,
+      });
+      const context = native
+        ? store
+            .taskEvents(native.id)
+            .map((r) => r.event)
+            .filter(
+              (e) =>
+                e.type === "provider-usage" &&
+                e.provider === args.provider &&
+                e.context,
+            )
+            .at(-1)?.context
+        : null;
+      return { ...snapshot, context: context || null };
+    }
     case "workspaces":
       return { projects: await projects.list() };
     case "browse":
