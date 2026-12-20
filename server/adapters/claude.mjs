@@ -107,11 +107,8 @@ export async function claudeTurn(task, cwd, { emit, approval, signal, mcp }) {
   const native = query({ prompt: prompt(), options });
   try {
     for await (const row of native) {
-      if (
-        row.type === "rate_limit_event" &&
-        row.rate_limit_info?.status === "rejected"
-      )
-        quotaRejected = true;
+      if (row.type === "rate_limit_event" && row.rate_limit_info?.status)
+        quotaRejected = row.rate_limit_info.status === "rejected";
       if (row.type === "assistant" && row.error)
         failure = nativeQuotaFailure("claude", { code: row.error });
       if (row.type === "rate_limit_event")
