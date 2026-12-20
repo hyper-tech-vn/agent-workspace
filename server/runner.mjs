@@ -1,77 +1,120 @@
 import WebSocket from "ws";
-import { homedir } from "node:os";
-import { join, resolve, basename } from "node:path";
-import { realpath } from "node:fs/promises";
+import { homedir, hostname } from "node:os";
+import { join, resolve, basename, dirname } from "node:path";
+import {
+  realpath,
+  readFile,
+  writeFile,
+  mkdir,
+  chmod,
+  rename,
+} from "node:fs/promises";
 import { randomUUID, createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawnSync, spawn, execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { Store } from "./store.mjs";
-import { providers, runNative } from "./providers.mjs";
-import { prepareTurn } from "./task-context.mjs";
+import { providers } from "./providers.mjs";
 import { acquireRunnerLock } from "./runner-lock.mjs";
-
+import { runnerAction } from "./runner-api.mjs";
 process.umask(0o077);
-const args = process.argv.slice(2),
+const exec = promisify(execFile),
+  args = process.argv.slice(2),
   arg = (name, fallback) => {
     const i = args.indexOf(name);
     return i < 0 ? fallback : args[i + 1];
   };
 const hub = new URL(arg("--hub", "http://127.0.0.1:4400"));
 if (
-  hub.protocol !== "https:" &&
-  !(
-    ["localhost", "127.0.0.1", "[::1]"].includes(hub.hostname) &&
-    hub.protocol === "http:"
-  )
+  hub.username ||
+  hub.password ||
+  hub.search ||
+  hub.hash ||
+  (hub.protocol !== "https:" &&
+    !(
+      hub.protocol === "http:" &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(hub.hostname)
+    ))
 )
-  throw Error("Remote runners require HTTPS");
-if (hub.username || hub.password || hub.search || hub.hash)
-  throw Error("Hub URL must not contain credentials");
-const cwd = await realpath(resolve(arg("--workspace", process.cwd())));
-const scope = createHash("sha256")
-  .update(hub.origin + "\n" + cwd)
-  .digest("hex")
-  .slice(0, 24);
-const store = new Store(
-  join(
-    resolve(
-      arg("--state", join(homedir(), ".agent-workspace", "runners", scope)),
-    ),
-    "runner.sqlite",
-  ),
-);
-const releaseLock = acquireRunnerLock(
-  resolve(
+  throw Error("Remote runners require credential-free HTTPS URLs");
+const cwd = await realpath(resolve(arg("--workspace", process.cwd()))),
+  scope = createHash("sha256")
+    .update(hub.origin + "\n" + cwd)
+    .digest("hex")
+    .slice(0, 24),
+  state = resolve(
     arg("--state", join(homedir(), ".agent-workspace", "runners", scope)),
-  ),
-);
+  );
+await mkdir(state, { recursive: true, mode: 0o700 });
+const store = new Store(join(state, "runner.sqlite")),
+  releaseLock = acquireRunnerLock(state);
 process.once("exit", releaseLock);
 const binding = store.get("binding");
 if (binding && (binding.cwd !== cwd || binding.hub !== hub.origin))
-  throw Error(
-    "Runner state belongs to another workspace or hub. Use a separate --state directory.",
-  );
+  throw Error("Runner state belongs to another workspace or hub");
 store.set("binding", { cwd, hub: hub.origin });
+const configPath = arg("--config", join(state, "config.json"));
+let config;
+if (args.includes("--config"))
+  config = JSON.parse(await readFile(configPath, "utf8"));
+else {
+  config = {
+    legacyCwd: cwd,
+    workspaces: join(state, "workspaces"),
+    projects:
+      spawnSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], {
+        stdio: "ignore",
+      }).status === 0
+        ? [
+            {
+              id:
+                basename(cwd)
+                  .toLowerCase()
+                  .replace(/[^a-z0-9-]/g, "-")
+                  .replace(/^[^a-z0-9]+/, "")
+                  .slice(0, 64) || "repository",
+              name: basename(cwd),
+              path: cwd,
+            },
+          ]
+        : [],
+    protocol: arg("--protocol", "interactive"),
+  };
+  await writeFile(configPath, JSON.stringify(config), { mode: 0o600 });
+}
+config = { ...config, legacyCwd: cwd };
+const effectiveConfig = join(state, "effective-config.json");
+const nextConfig = effectiveConfig + "." + randomUUID() + ".tmp";
+await writeFile(nextConfig, JSON.stringify(config), { mode: 0o600 });
+await rename(nextConfig, effectiveConfig);
 const identity = store.get("identity") || {
   id: randomUUID(),
   name: arg("--name", basename(cwd)),
 };
 store.set("identity", identity);
-const credentialKey = "hub:" + hub.origin;
 const available = Object.entries(providers)
   .filter(
     ([, p]) =>
-      spawnSync(p.command, ["--version"], { stdio: "ignore", timeout: 5000 })
+      spawnSync(p.command, ["--version"], { stdio: "ignore", timeout: 10000 })
         .status === 0,
   )
-  .map(([id, p]) => ({ id, name: p.name, ...p.capabilities }));
-store.interrupt();
+  .map(([id, p]) => ({
+    id,
+    name: p.name,
+    ...p.capabilities,
+    interactiveApproval: config.protocol !== "print",
+    attachments: config.protocol !== "print",
+  }));
+const isolationDomain = createHash("sha256")
+  .update(hostname() + ":" + (process.getuid?.() ?? homedir()))
+  .digest("hex");
 let socket,
   stopped = false,
   failures = 0,
   retry,
   acked = 0,
-  pumping = false;
-const active = new Map();
+  pumping = false,
+  checking = false;
 const send = (value) => {
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(value));
 };
@@ -89,45 +132,86 @@ function pump() {
   if (rows.length) send({ type: "events", rows });
   pumping = false;
 }
-function execute(task) {
+async function alive(id) {
+  const row = store.get("worker-start:" + id),
+    heartbeat = store.get("worker-heartbeat:" + id);
+  if (!row || heartbeat?.finished) return false;
+  if (config.jobLauncher) {
+    const result = await exec(config.jobLauncher[0], [
+      ...config.jobLauncher.slice(1),
+      "status",
+      id,
+    ]).catch(() => null);
+    return result?.stdout.trim() === "active";
+  }
+  try {
+    process.kill(row.pid, 0);
+    if (process.platform === "linux") {
+      const boot = await readFile("/proc/sys/kernel/random/boot_id", "utf8"),
+        start = (await readFile("/proc/" + row.pid + "/stat", "utf8"))
+          .split(") ")[1]
+          .split(" ")[19];
+      return row.boot === boot && row.start === start;
+    }
+    return Date.now() - (heartbeat?.updated || row.created) < 30000;
+  } catch {
+    return false;
+  }
+}
+async function launch(id) {
+  store.set("worker-launch:" + id, { created: Date.now() });
+  if (config.jobLauncher) {
+    await exec(
+      config.jobLauncher[0],
+      [...config.jobLauncher.slice(1), "start", id],
+      { timeout: 15000 },
+    );
+    return;
+  }
+  const child = spawn(
+    process.execPath,
+    [
+      join(dirname(fileURLToPath(import.meta.url)), "worker.mjs"),
+      state,
+      id,
+      effectiveConfig,
+    ],
+    { detached: true, stdio: "ignore", env: process.env },
+  );
+  child.unref();
+}
+async function execute(task) {
   if (
     !task ||
     typeof task.id !== "string" ||
     typeof task.prompt !== "string" ||
     task.prompt.length > 100000 ||
-    !available.some((p) => p.id === task.provider)
+    !available.some((p) => p.id === task.provider) ||
+    !["read-only", "workspace-write"].includes(task.mode)
   )
     return;
-  if (!["read-only", "workspace-write"].includes(task.mode)) return;
   const old = store.task(task.id);
   if (old) {
     send({
       type: "receipt",
-      id: task.id,
+      id: old.id,
       status: old.status,
       nativeId: old.nativeId,
     });
     pump();
     return;
   }
-  if (active.size >= 4) {
-    send({
-      type: "rejected",
-      id: task.id,
-      reason: "Runner has four active tasks",
-    });
-    return;
-  }
+  const active = store.activeTasks();
   if (
-    (task.mode === "workspace-write" && active.size) ||
-    [...active.values()].some((run) => run.mode === "workspace-write")
+    (!task.project &&
+      active.some(
+        (t) =>
+          !t.project &&
+          (t.mode === "workspace-write" || task.mode === "workspace-write"),
+      )) ||
+    active.length >= (config.maxJobs || 2)
   ) {
-    send({
-      type: "rejected",
-      id: task.id,
-      reason:
-        "This worktree already has an active run. Use a separate worktree for parallel edits.",
-    });
+    send({ type: "rejected", id: task.id, reason: "Runner job quota reached" });
     return;
   }
   if (task.previous) {
@@ -135,78 +219,109 @@ function execute(task) {
     if (
       !previous ||
       previous.mode !== task.mode ||
-      !["completed", "failed", "cancelled"].includes(previous.status)
+      ![
+        "completed",
+        "failed",
+        "cancelled",
+        ...(task.recover ? ["uncertain"] : []),
+      ].includes(previous.status)
     ) {
       send({
         type: "rejected",
         id: task.id,
-        reason: "Previous run is unfinished or uses different permissions",
+        reason:
+          "Prior run must stop; uncertain work requires explicit checkpoint recovery",
       });
       return;
     }
   }
-  try {
-    store.add(task);
-  } catch (error) {
-    send({ type: "rejected", id: task.id, reason: error.message });
+  if (
+    task.deploy &&
+    !config.projects?.find((p) => p.id === task.project)?.deploy
+  ) {
+    send({
+      type: "rejected",
+      id: task.id,
+      reason: "This repository has no deployment profile",
+    });
     return;
   }
-  store.status(task.id, "running");
-  const emit = (event) => {
-    if (typeof event.text === "string" && event.text.length > 200000)
-      event = {
-        ...event,
-        text:
-          event.text.slice(0, 200000) +
-          "\n[Display truncated. See native history.]",
-      };
-    store.event(task.id, event);
-    if (event.type === "status")
-      store.status(task.id, event.status, event.nativeId);
-    if (event.type === "native" && event.id)
-      store.status(task.id, "running", event.id);
-    pump();
-  };
-  emit({ type: "status", status: "running", nativeId: task.nativeId || null });
-  send({ type: "receipt", id: task.id, status: "running" });
-  let cancelled = false;
-  active.set(task.id, {
-    mode: task.mode,
-    stop() {
-      cancelled = true;
-    },
-  });
-  void (async () => {
-    try {
-      const prepared = await prepareTurn(store, task, cwd);
-      store.set("context:" + task.id, prepared.context);
-      if (cancelled) {
-        emit({ type: "status", status: "cancelled" });
-        return;
+  try {
+    if (!store.add(task)) return;
+    await launch(task.id);
+  } catch (e) {
+    store.status(task.id, "uncertain");
+    store.event(task.id, { type: "error", text: e.message });
+  }
+  send({ type: "receipt", id: task.id, status: store.task(task.id).status });
+  pump();
+}
+async function recover() {
+  if (checking) return;
+  checking = true;
+  try {
+    for (const task of store.tasks()) {
+      if (!["queued", "running", "waiting-approval"].includes(task.status))
+        continue;
+      if (await alive(task.id)) continue;
+      if (task.status === "queued" && !store.get("worker-start:" + task.id)) {
+        const attempt = store.get("worker-launch:" + task.id);
+        if (!attempt) {
+          await launch(task.id);
+          continue;
+        }
+        if (Date.now() - attempt.created < 15000) continue;
       }
-      store.status(task.id, "running", prepared.nativeId);
-      if (task.previous)
-        emit({
-          type: "handoff",
-          from: store.task(task.previous).provider,
-          to: task.provider,
-          resumed: Boolean(prepared.nativeId),
-          transferredTurns: prepared.context.history.length,
-        });
-      const run = runNative(
-        { ...task, nativeId: prepared.nativeId, prompt: prepared.prompt },
-        cwd,
-        emit,
-      );
-      active.set(task.id, { ...run, mode: task.mode });
-      await run.done;
-    } catch (error) {
-      emit({ type: "error", text: error.message });
-      emit({ type: "status", status: "failed" });
-    } finally {
-      active.delete(task.id);
+      store.status(task.id, "uncertain");
+      store.event(task.id, {
+        type: "status",
+        status: "uncertain",
+        nativeId: task.nativeId,
+        message:
+          "Worker no longer exists. Continue from checkpoint to reconcile; no operation was replayed.",
+      });
     }
-  })();
+    pump();
+  } finally {
+    checking = false;
+  }
+}
+async function control(message) {
+  try {
+    const result = await runnerAction(
+      config,
+      store,
+      message.action,
+      message.args || {},
+    );
+    const token = store.get("hub:" + hub.origin)?.token;
+    const url = new URL("/runner/control-result", hub);
+    url.searchParams.set("id", message.id);
+    await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + token,
+        "X-Runner-ID": identity.id,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ result }),
+      signal: AbortSignal.timeout(60000),
+    });
+  } catch (e) {
+    const token = store.get("hub:" + hub.origin)?.token;
+    const url = new URL("/runner/control-result", hub);
+    url.searchParams.set("id", message.id);
+    await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + token,
+        "X-Runner-ID": identity.id,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ error: e.message }),
+      signal: AbortSignal.timeout(10000),
+    }).catch(() => {});
+  }
 }
 function connect() {
   const url = new URL("/runner", hub);
@@ -215,67 +330,71 @@ function connect() {
   socket.on("open", () =>
     send({
       type: "hello",
-      id: identity.id,
-      name: identity.name,
+      ...identity,
       providers: available,
-      token: store.get(credentialKey)?.token,
+      projects: (config.projects || []).map((p) => ({
+        id: p.id,
+        name: p.name || p.id,
+        deploy: Boolean(p.deploy),
+      })),
+      browser: Boolean(config.browserCommand),
+      isolationDomain,
+      token: store.get("hub:" + hub.origin)?.token,
     }),
   );
   socket.on("message", (raw) => {
     try {
-      const message = JSON.parse(raw.toString());
-      if (message.type === "pair")
+      const m = JSON.parse(raw);
+      if (m.type === "pair")
         console.log(
-          `Pair this runner: open ${hub.origin} and enter ${message.code} (expires in 5 minutes).`,
+          `Pair this runner: open ${hub.origin} and enter ${m.code} (expires in 5 minutes).`,
         );
-      if (message.type === "paired") {
-        if (message.token) store.set(credentialKey, { token: message.token });
+      if (m.type === "paired") {
+        if (m.token) store.set("hub:" + hub.origin, { token: m.token });
         socket.paired = true;
+        acked = m.after || 0;
         failures = 0;
-        acked = message.after || 0;
-        console.log(
-          `Connected: ${identity.name}. Native credentials remain on this machine.`,
-        );
+        console.log("Connected: " + identity.name);
         pump();
       }
-      if (message.type === "ack") {
-        acked = Math.max(acked, message.seq || 0);
+      if (m.type === "ack") {
+        acked = Math.max(acked, m.seq || 0);
         pump();
       }
-      if (message.type === "task" && socket.paired) execute(message.task);
-      if (message.type === "stop" && socket.paired)
-        active.get(message.id)?.stop();
-    } catch {
-      /* Malformed hub messages cannot execute commands. */
-    }
+      if (!socket.paired) return;
+      if (m.type === "task") void execute(m.task);
+      if (m.type === "stop") store.set("cancel:" + m.id, { requested: true });
+      if (m.type === "decision") {
+        store.decide("approval:" + m.id, m.decision);
+        pump();
+      }
+      if (m.type === "control") void control(m);
+    } catch {}
   });
   socket.on("error", () => {});
   socket.on("close", () => {
-    if (stopped) return;
-    retry = setTimeout(
-      connect,
-      Math.min(15000, 1000 * 2 ** Math.min(failures++, 4)),
-    );
+    if (!stopped)
+      retry = setTimeout(
+        connect,
+        Math.min(15000, 1000 * 2 ** Math.min(failures++, 4)),
+      );
   });
 }
 connect();
+await recover();
 const heartbeat = setInterval(() => {
-  if (socket?.readyState === WebSocket.OPEN) {
-    socket.ping();
-    pump();
-  }
-}, 15000);
+  if (socket?.readyState === WebSocket.OPEN) socket.ping();
+  pump();
+  void recover();
+}, 2000);
 for (const signal of ["SIGINT", "SIGTERM"])
   process.on(signal, () => {
     if (stopped) return;
     stopped = true;
     clearTimeout(retry);
     clearInterval(heartbeat);
-    for (const run of active.values()) run.stop();
     socket?.close();
-    setTimeout(() => {
-      releaseLock();
-      store.close();
-      process.exit(0);
-    }, 3500).unref();
+    releaseLock();
+    store.close();
+    process.exit(0);
   });

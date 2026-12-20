@@ -1,0 +1,228 @@
+import { codexUsage } from "../usage.mjs";
+import { Rpc } from "./rpc.mjs";
+export async function codexTurn(task, cwd, { emit, approval, signal, mcp }) {
+  const allMcp = {
+    ...(arguments[2].sharedMcp || {}),
+    ...(mcp ? { brain: mcp } : {}),
+  };
+  const extra = Object.entries(allMcp).flatMap(([name, value]) => [
+    "-c",
+    `mcp_servers.${name}.command=${JSON.stringify(value.command)}`,
+    "-c",
+    `mcp_servers.${name}.args=${JSON.stringify(value.args)}`,
+  ]);
+  const rpc = new Rpc("codex", [...extra, "app-server"], cwd);
+  let actualModel,
+    threadId = task.nativeId,
+    turnId,
+    replaying = false,
+    settled = false;
+  const streamed = new Set();
+  const result = new Promise((resolve, reject) => {
+    rpc.on("closed", () => {
+      if (!settled) {
+        settled = true;
+        reject(Error("Native Codex disconnected; reconcile from checkpoint"));
+      }
+    });
+    rpc.on("notification", (row) => {
+      const p = row.params || {};
+      if (row.method === "account/rateLimits/updated")
+        emit({ type: "provider-usage", ...codexUsage(p) });
+      if (
+        row.method === "thread/tokenUsage/updated" &&
+        (!p.threadId || p.threadId === threadId)
+      )
+        emit({
+          type: "provider-usage",
+          provider: "codex",
+          context: {
+            model: actualModel,
+            usedTokens: p.tokenUsage?.last?.totalTokens ?? null,
+            limitTokens: p.tokenUsage?.modelContextWindow ?? null,
+            cumulativeTokens: p.tokenUsage?.total?.totalTokens ?? null,
+            source: "Codex native last request token usage",
+            precision: "native",
+            observedAt: Date.now(),
+          },
+        });
+      if (replaying) return;
+      if (p.threadId && p.threadId !== threadId) return;
+      if (row.method === "turn/started") turnId = p.turn?.id;
+      if (row.method === "item/agentMessage/delta") {
+        streamed.add(p.itemId);
+        emit({ type: "delta", text: p.delta || "" });
+      }
+      if (
+        row.method === "item/completed" &&
+        p.item?.type === "agentMessage" &&
+        !streamed.has(p.item.id) &&
+        p.item.text
+      )
+        emit({ type: "message", text: p.item.text });
+      if (row.method === "item/started" && p.item?.type === "commandExecution")
+        emit({ type: "activity", text: "Running native command" });
+      if (
+        row.method === "item/completed" &&
+        p.item?.type === "commandExecution"
+      )
+        emit({
+          type: "tool-result",
+          tool: "command",
+          exitCode: p.item.exitCode,
+          text: (p.item.aggregatedOutput || "").slice(-12000),
+        });
+      if (row.method === "turn/completed" && !settled) {
+        settled = true;
+        const t = p.turn;
+        resolve({
+          status:
+            t?.status === "completed"
+              ? "completed"
+              : t?.status === "interrupted"
+                ? "cancelled"
+                : "failed",
+          nativeId: threadId,
+          error: t?.error?.message,
+        });
+      }
+    });
+  });
+  rpc.on("request", async (row) => {
+    emit({ type: "activity", text: "Native request: " + row.method });
+    try {
+      if (
+        [
+          "item/commandExecution/requestApproval",
+          "item/fileChange/requestApproval",
+        ].includes(row.method)
+      ) {
+        const decision = await approval.ask({
+          kind: "native",
+          provider: "codex",
+          title: row.method.includes("fileChange")
+            ? "Approve file changes"
+            : "Approve command",
+          details: row.params || {},
+          choices: ["allow-once", "deny"],
+        });
+        rpc.respond(row.id, {
+          decision: decision.allow ? "accept" : "decline",
+        });
+      } else if (row.method === "item/permissions/requestApproval") {
+        const decision =
+          task.mode === "read-only"
+            ? { allow: false }
+            : await approval.ask({
+                kind: "native",
+                provider: "codex",
+                title: "Grant requested permissions for this turn",
+                details: row.params,
+                choices: ["allow-turn", "deny"],
+              });
+        rpc.respond(row.id, {
+          permissions: decision.allow ? row.params.permissions : {},
+          scope: "turn",
+          strictAutoReview: true,
+        });
+      } else if (row.method === "mcpServer/elicitation/request") {
+        const p = row.params || {};
+        const sensitive = Object.keys(p.requestedSchema?.properties || {}).some(
+          (key) =>
+            /password|credential|secret|access.?token|refresh.?token/i.test(
+              key,
+            ),
+        );
+        if (p.mode === "url" || sensitive) {
+          rpc.respond(row.id, { action: "decline" });
+          emit({
+            type: "activity",
+            text: "Complete MCP authentication on the native runner before continuing",
+          });
+          return;
+        }
+        const decision = await approval.ask({
+          kind: "form",
+          provider: "codex",
+          title: p.message || "Approve MCP request",
+          details: p,
+          choices: ["allow-once", "deny"],
+        });
+        rpc.respond(row.id, {
+          action: decision.allow ? "accept" : "decline",
+          ...(decision.allow ? { content: decision.input || {} } : {}),
+        });
+      } else if (row.method === "item/tool/requestUserInput") {
+        const decision = await approval.ask({
+          kind: "question",
+          provider: "codex",
+          title: "Agent needs your input",
+          details: row.params,
+          choices: ["answer", "deny"],
+        });
+        rpc.respond(row.id, { answers: decision.answers || {} });
+      } else
+        rpc.reject(
+          row.id,
+          "Unsupported interactive request; no permission was granted",
+        );
+    } catch {
+      rpc.respond(row.id, { decision: "cancel" });
+    }
+  });
+  result.catch(() => {});
+  const abort = () => {
+    if (threadId && turnId)
+      rpc.call("turn/interrupt", { threadId, turnId }).catch(() => {});
+    else rpc.close();
+  };
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    await rpc.call("initialize", {
+      clientInfo: { name: "agent_workspace", version: "0.2.0" },
+      capabilities: { experimentalApi: true },
+    });
+    rpc.notify("initialized", {});
+    const policy = {
+      cwd,
+      approvalPolicy: "on-request",
+      sandbox: task.mode === "read-only" ? "read-only" : "workspace-write",
+      model: task.model || "gpt-6.2-sol",
+    };
+    replaying = true;
+    const opened = await rpc.call(threadId ? "thread/resume" : "thread/start", {
+      ...policy,
+      ...(threadId ? { threadId } : {}),
+    });
+    threadId = opened.thread.id;
+    actualModel = opened.thread.model;
+    replaying = false;
+    emit({ type: "native", id: threadId });
+    const input = [
+      { type: "text", text: task.prompt },
+      ...(task.attachments || [])
+        .filter((f) => f.mime.startsWith("image/"))
+        .map((f) => ({ type: "localImage", path: f.path })),
+    ];
+    const started = await rpc.call("turn/start", {
+      threadId,
+      input,
+      approvalPolicy: "on-request",
+      model: task.model || "gpt-6.2-sol",
+      sandboxPolicy:
+        task.mode === "read-only"
+          ? { type: "readOnly", networkAccess: false }
+          : {
+              type: "workspaceWrite",
+              writableRoots: [cwd],
+              networkAccess: false,
+            },
+    });
+    turnId = started.turn?.id;
+    return await result;
+  } finally {
+    signal.removeEventListener("abort", abort);
+    settled = true;
+    rpc.close();
+  }
+}

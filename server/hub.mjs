@@ -11,6 +11,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Store } from "./store.mjs";
+import { HubExtra } from "./hub-extra.mjs";
 import { OidcLogin } from "./oidc-login.mjs";
 
 process.umask(0o077);
@@ -25,6 +26,9 @@ if (
   origin.protocol !== "https:"
 )
   throw Error("Remote hubs require an HTTPS origin");
+const stateDirectory = resolve(
+  process.env.WORKSPACE_STATE || join(root, ".state", "hub"),
+);
 const store = new Store(
   join(
     resolve(process.env.WORKSPACE_STATE || join(root, ".state", "hub")),
@@ -38,6 +42,9 @@ const ownerLogin =
     : null;
 if (process.env.NODE_ENV === "production" && !ownerLogin)
   throw Error("Production requires configured OIDC owner authentication");
+const primaryOwner = ownerLogin?.owner || "local-owner";
+const owns = (task, owner) =>
+  Boolean(task && (task.owner || primaryOwner) === owner);
 const sessionScope = ownerLogin?.scope || hash(origin.origin + ":password");
 const sessionCookie =
   origin.protocol === "https:"
@@ -76,24 +83,39 @@ const json = (res, status, value) => {
   });
   res.end(JSON.stringify(value));
 };
-const session = (req) => {
+const session = (req, res) => {
   const token = (req.headers.cookie || "")
     .split(";")
     .map((s) => s.trim())
     .find((s) => s.startsWith(sessionCookie + "="))
     ?.slice(sessionCookie.length + 1);
   const entry = token && store.get("session:" + hash(token));
-  return (
+  const valid =
     entry &&
     entry.expires > Date.now() &&
-    (entry.scope === sessionScope || (!ownerLogin && !entry.scope))
-  );
+    (entry.scope === sessionScope || (!ownerLogin && !entry.scope));
+  const owner = entry?.owner || primaryOwner;
+  if (!valid || (ownerLogin && !ownerLogin.owners.has(owner))) return null;
+  if (res && entry.expires - Date.now() < 30 * 86400000) {
+    store.set("session:" + hash(token), {
+      ...entry,
+      owner,
+      expires: Date.now() + 365 * 86400000,
+    });
+    res.setHeader(
+      "Set-Cookie",
+      `${sessionCookie}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000${origin.protocol === "https:" ? "; Secure" : ""}`,
+    );
+  }
+  req.sessionKey = "session:" + hash(token);
+  return owner;
 };
-function issueSession(res) {
+function issueSession(res, owner = primaryOwner) {
   const token = randomBytes(32).toString("base64url");
   store.set("session:" + hash(token), {
     expires: Date.now() + 365 * 86400000,
     scope: sessionScope,
+    owner,
   });
   res.setHeader(
     "Set-Cookie",
@@ -128,6 +150,16 @@ function dispatch(task) {
   const runner = runners.get(task.runner);
   if (runner) send(runner.socket, { type: "task", task });
 }
+const extra = new HubExtra({
+  state: stateDirectory,
+  store,
+  primaryOwner,
+  owns,
+  runners,
+  send,
+  json,
+  notify,
+});
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", origin);
@@ -136,6 +168,12 @@ const server = createServer(async (req, res) => {
       (req.headers.origin && req.headers.origin !== origin.origin)
     )
       return json(res, 403, { error: "Origin denied" });
+    const actor = session(req, res);
+    if (
+      url.pathname.startsWith("/runner/") &&
+      (await extra.handle(req, res, url, null))
+    )
+      return;
     if (url.pathname === "/api/session" && req.method === "GET")
       return json(res, 200, {
         authenticated: Boolean(session(req)),
@@ -162,8 +200,8 @@ const server = createServer(async (req, res) => {
       ownerLogin
     ) {
       try {
-        await ownerLogin.finish(url, req.headers.cookie || "");
-        issueSession(res);
+        const identity = await ownerLogin.finish(url, req.headers.cookie || "");
+        issueSession(res, identity.sub);
         const retained = res.getHeader("Set-Cookie");
         res.writeHead(303, {
           Location: "/",
@@ -199,18 +237,29 @@ const server = createServer(async (req, res) => {
       issueSession(res);
       return json(res, 200, { ok: true });
     }
-    if (url.pathname.startsWith("/api/") && !session(req))
+    if (url.pathname.startsWith("/api/") && !actor)
       return json(res, 401, {
         error: "Sign in to your workspace",
         loginMethod: ownerLogin ? "oidc" : "password",
       });
+    if (await extra.handle(req, res, url, actor)) return;
+    if (url.pathname === "/api/logout" && req.method === "POST") {
+      store.set(req.sessionKey, null);
+      res.setHeader(
+        "Set-Cookie",
+        `${sessionCookie}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${origin.protocol === "https:" ? "; Secure" : ""}`,
+      );
+      return json(res, 200, { ok: true });
+    }
     if (url.pathname === "/api/state")
       return json(res, 200, {
-        runners: [...(store.get("runners") || [])].map((r) => ({
-          ...r,
-          online: runners.has(r.id),
-        })),
-        tasks: store.tasks(),
+        runners: [...(store.get("runners") || [])]
+          .filter((r) => (r.owner || primaryOwner) === actor)
+          .map((r) => ({
+            ...r,
+            online: runners.has(r.id),
+          })),
+        tasks: store.tasks().filter((t) => owns(t, actor)),
       });
     if (url.pathname === "/api/pair" && req.method === "POST") {
       if (!limit("pair:" + req.socket.remoteAddress))
@@ -225,12 +274,30 @@ const server = createServer(async (req, res) => {
         return json(res, 400, { error: "Code expired or not found" });
       pending.delete(code.trim().toUpperCase());
       const token = randomBytes(32).toString("base64url");
-      store.set("runner:" + entry.id, { hash: hash(token) });
+      const registered = (store.get("runners") || []).find(
+        (r) => r.id === entry.id,
+      );
+      if (registered && (registered.owner || primaryOwner) !== actor)
+        return json(res, 409, { error: "Runner belongs to another owner" });
+      const other = (store.get("runners") || []).find(
+        (r) =>
+          r.isolationDomain &&
+          r.isolationDomain === entry.isolationDomain &&
+          (r.owner || primaryOwner) !== actor,
+      );
+      if (other)
+        return json(res, 409, {
+          error: "Use a separate Unix user and native profile for each owner",
+        });
+      entry.owner = actor;
+      store.set("runner:" + entry.id, { hash: hash(token), owner: actor });
       accept(entry, token);
       return json(res, 200, { ok: true });
     }
     if (url.pathname === "/api/runner/revoke" && req.method === "POST") {
       const { id } = await input(req);
+      if ((store.get("runner:" + id)?.owner || primaryOwner) !== actor)
+        return json(res, 404, { error: "Runner not found" });
       store.set("runner:" + id, null);
       const entry = runners.get(id);
       if (entry) {
@@ -252,14 +319,28 @@ const server = createServer(async (req, res) => {
       )
         return json(res, 400, { error: "Invalid task" });
       const runner = runners.get(data.runner);
-      if (!runner || !runner.providers.some((p) => p.id === data.provider))
+      if (
+        !runner ||
+        runner.owner !== actor ||
+        !runner.providers.some((p) => p.id === data.provider)
+      )
         return json(res, 409, { error: "Selected provider is not connected" });
       const old = store.task(data.id);
       if (old) {
+        if (!owns(old, actor))
+          return json(res, 409, { error: "Task ID unavailable" });
         if (
           old.prompt !== data.prompt ||
           old.provider !== data.provider ||
-          old.runner !== data.runner
+          old.runner !== data.runner ||
+          old.mode !== data.mode ||
+          Boolean(old.deploy) !== (data.deploy === true) ||
+          (old.previous || null) !== (data.previous || null) ||
+          (old.project || null) !== (data.project || null) ||
+          JSON.stringify((old.files || []).map((f) => f.id)) !==
+            JSON.stringify(
+              Array.isArray(data.files) ? data.files.slice(0, 10) : [],
+            )
         )
           return json(res, 409, {
             error: "Task ID already belongs to another request",
@@ -270,17 +351,48 @@ const server = createServer(async (req, res) => {
         const previous = store.task(data.previous);
         if (
           !previous ||
+          !owns(previous, actor) ||
           previous.runner !== data.runner ||
           previous.mode !== data.mode ||
-          !["completed", "failed", "cancelled"].includes(previous.status)
+          ![
+            "completed",
+            "failed",
+            "cancelled",
+            ...(data.recover ? ["uncertain"] : []),
+          ].includes(previous.status)
         )
           return json(res, 409, {
             error:
               "Wait for the current run to stop; continuation keeps its runner and permission mode",
           });
       }
+      const previous = data.previous ? store.task(data.previous) : null;
+      const project = previous?.project || data.project || null;
+      if (project && !runner.projects?.some((p) => p.id === project))
+        return json(res, 400, { error: "Select a configured repository" });
+      if (previous && data.project && data.project !== previous.project)
+        return json(res, 409, { error: "A conversation keeps its repository" });
+      if (
+        data.deploy &&
+        (!runner.projects?.some((p) => p.id === project && p.deploy) ||
+          data.mode !== "workspace-write")
+      )
+        return json(res, 400, {
+          error:
+            "Deploy requires an editable repository with a trusted deployment profile",
+        });
+      const files = Array.isArray(data.files)
+        ? data.files
+            .slice(0, 10)
+            .map((id) => extra.files.public(extra.files.get(actor, id)))
+        : [];
       const task = {
         id: data.id,
+        owner: actor,
+        project,
+        deploy: data.deploy === true,
+        recover: data.recover === true,
+        files,
         prompt: data.prompt,
         provider: data.provider,
         runner: data.runner,
@@ -300,6 +412,8 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/task") {
       const task = store.task(url.searchParams.get("id")),
         history = [];
+      if (task && !owns(task, actor))
+        return json(res, 404, { error: "Task not found" });
       let current = task;
       const seen = new Set();
       while (current && !seen.has(current.id) && history.length < 200) {
@@ -314,12 +428,20 @@ const server = createServer(async (req, res) => {
         task,
         events: task ? store.taskEvents(task.id) : [],
         history,
+        approvals: store
+          .entries("approval")
+          .map((r) => r.value)
+          .filter((a) => a.taskId === task?.id && a.status === "pending"),
+        checkpoint: task
+          ? store.get("checkpoint:" + task.conversationId)
+          : null,
       });
     }
     if (url.pathname === "/api/stop" && req.method === "POST") {
       const { id } = await input(req),
         task = store.task(id);
-      if (task) send(runners.get(task.runner)?.socket, { type: "stop", id });
+      if (owns(task, actor))
+        send(runners.get(task.runner)?.socket, { type: "stop", id });
       return json(res, 200, { ok: true });
     }
     if (url.pathname === "/api/events") {
@@ -341,6 +463,8 @@ const server = createServer(async (req, res) => {
       "/": "index.html",
       "/app.js": "app.js",
       "/style.css": "style.css",
+      "/panels.js": "panels.js",
+      "/usage.js": "usage.js",
     };
     const name = assets[url.pathname];
     if (!name) return json(res, 404, { error: "Not found" });
@@ -352,7 +476,7 @@ const server = createServer(async (req, res) => {
           : "text/html",
       "Cache-Control": "no-cache",
       "Content-Security-Policy":
-        "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'",
+        "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'",
       "X-Content-Type-Options": "nosniff",
     });
     res.end(await readFile(join(root, "public", name)));
@@ -368,12 +492,29 @@ function accept(entry, token) {
   entry.socket.paired = true;
   runners.set(entry.id, entry);
   const known = (store.get("runners") || []).filter((r) => r.id !== entry.id);
-  known.push({ id: entry.id, name: entry.name, providers: entry.providers });
+  known.push({
+    id: entry.id,
+    name: entry.name,
+    providers: entry.providers,
+    owner: entry.owner,
+    projects: entry.projects || [],
+    browser: entry.browser,
+    isolationDomain: entry.isolationDomain,
+  });
   store.set("runners", known);
+  for (const row of store.entries("approval")) {
+    const a = row.value,
+      task = store.task(a.taskId);
+    if (a.status === "answered" && task?.runner === entry.id)
+      send(entry.socket, { type: "decision", id: a.id, decision: a.decision });
+  }
   const after = store.get("after:" + entry.id) || 0;
   send(entry.socket, { type: "paired", ...(token ? { token } : {}), after });
   for (const task of store.tasks())
-    if (task.runner === entry.id && ["queued", "running"].includes(task.status))
+    if (
+      task.runner === entry.id &&
+      ["queued", "running", "waiting-approval"].includes(task.status)
+    )
       dispatch(task);
   notify();
 }
@@ -415,6 +556,16 @@ wss.on("connection", (socket, req) => {
         const entry = {
           id: message.id,
           name: message.name.slice(0, 80),
+          projects: Array.isArray(message.projects)
+            ? message.projects
+                .filter((p) => p && /^[a-z0-9][a-z0-9-]{0,63}$/.test(p.id))
+                .slice(0, 30)
+            : [],
+          browser: message.browser === true,
+          isolationDomain:
+            typeof message.isolationDomain === "string"
+              ? message.isolationDomain.slice(0, 100)
+              : "",
           providers: message.providers
             .filter((p) => ["codex", "claude", "antigravity"].includes(p.id))
             .slice(0, 3),
@@ -426,6 +577,7 @@ wss.on("connection", (socket, req) => {
           typeof message.token === "string" &&
           hash(message.token) === saved.hash
         ) {
+          entry.owner = saved.owner || primaryOwner;
           accept(entry);
           return;
         }
@@ -447,7 +599,29 @@ wss.on("connection", (socket, req) => {
             row.seq <= 0
           )
             continue;
+          if (!owns(task, runner.owner)) continue;
           store.receive(runner.id, row);
+          if (row.event?.type === "approval")
+            store.claim("approval:" + row.event.id, {
+              ...row.event,
+              taskId: task.id,
+              status: "pending",
+            });
+          if (row.event?.type === "approval-resolved") {
+            const a = store.get("approval:" + row.event.id);
+            if (a)
+              store.set("approval:" + row.event.id, {
+                ...a,
+                status: "resolved",
+              });
+          }
+          if (row.event?.type === "checkpoint")
+            store.set(
+              "checkpoint:" + task.conversationId,
+              row.event.checkpoint,
+            );
+          if (row.event?.type === "workspace")
+            store.patchTask(task.id, { workspace: row.event.workspace });
           after = Math.max(after, row.seq);
         }
         store.set("after:" + runner.id, after);
@@ -456,14 +630,14 @@ wss.on("connection", (socket, req) => {
       }
       if (message.type === "receipt") {
         const task = store.task(message.id);
-        if (task?.runner === runner.id) {
+        if (task?.runner === runner.id && owns(task, runner.owner)) {
           store.status(task.id, message.status, message.nativeId);
           notify();
         }
       }
       if (message.type === "rejected") {
         const task = store.task(message.id);
-        if (task?.runner === runner.id) {
+        if (task?.runner === runner.id && owns(task, runner.owner)) {
           store.status(task.id, "failed");
           store.event(task.id, { type: "error", text: message.reason });
           notify();

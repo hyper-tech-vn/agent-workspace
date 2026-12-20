@@ -40,6 +40,36 @@ export class Store {
       )
       .run(prefix + ":%", now);
   }
+  claim(key, value) {
+    return (
+      this.db
+        .prepare("INSERT INTO kv VALUES(?,?) ON CONFLICT DO NOTHING")
+        .run(key, JSON.stringify(value)).changes > 0
+    );
+  }
+  entries(prefix) {
+    return this.db
+      .prepare("SELECT key,value FROM kv WHERE key LIKE ?")
+      .all(prefix + ":%")
+      .map((r) => ({ key: r.key, value: JSON.parse(r.value) }));
+  }
+  patchTask(id, patch) {
+    const current = this.task(id);
+    if (!current) throw Error("Task missing");
+    const { status, nativeId, created, ...payload } = current;
+    this.db
+      .prepare("UPDATE tasks SET payload=? WHERE id=?")
+      .run(JSON.stringify({ ...payload, ...patch }), id);
+  }
+  decide(key, decision) {
+    return (
+      this.db
+        .prepare(
+          "UPDATE kv SET value=json_set(value,'$.status','answered','$.decision',json(?)) WHERE key=? AND json_extract(value,'$.status')='pending'",
+        )
+        .run(JSON.stringify(decision), key).changes > 0
+    );
+  }
   set(key, value) {
     this.db
       .prepare(
@@ -60,7 +90,17 @@ export class Store {
   }
   tasks() {
     return this.db
-      .prepare("SELECT id FROM tasks ORDER BY created DESC LIMIT 200")
+      .prepare(
+        "SELECT id FROM tasks WHERE status IN ('queued','running','waiting-approval') OR id IN (SELECT id FROM tasks ORDER BY created DESC LIMIT 200) ORDER BY created DESC",
+      )
+      .all()
+      .map((row) => this.task(row.id));
+  }
+  activeTasks() {
+    return this.db
+      .prepare(
+        "SELECT id FROM tasks WHERE status IN ('queued','running','waiting-approval')",
+      )
       .all()
       .map((row) => this.task(row.id));
   }

@@ -1,0 +1,120 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createServer } from "node:net";
+import { spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { Store } from "../server/store.mjs";
+const hash = (s) => createHash("sha256").update(s).digest("hex");
+test("HTTP ownership isolates task history, checkpoints, approvals, files and runner control", async () => {
+  const root = await mkdtemp(join(tmpdir(), "brain-tenant-")),
+    probe = createServer();
+  await new Promise((r) => probe.listen(0, "127.0.0.1", r));
+  const port = probe.address().port;
+  await new Promise((r) => probe.close(r));
+  const origin = "http://127.0.0.1:" + port,
+    hub = spawn(process.execPath, [resolve("server/hub.mjs")], {
+      env: {
+        ...process.env,
+        WORKSPACE_STATE: root,
+        WORKSPACE_PORT: String(port),
+        WORKSPACE_PASSWORD: "fixture",
+      },
+      stdio: "ignore",
+    });
+  let store;
+  try {
+    for (let i = 0; i < 100; i++) {
+      try {
+        if ((await fetch(origin)).ok) break;
+      } catch {}
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    store = new Store(join(root, "hub.sqlite"));
+    for (const owner of ["owner-a", "owner-b"])
+      store.set("session:" + hash(owner), {
+        owner,
+        scope: hash(origin + ":password"),
+        expires: Date.now() + 60000,
+      });
+    const api = (owner, path, data) =>
+      fetch(origin + "/api/" + path, {
+        method: data ? "POST" : "GET",
+        headers: {
+          cookie: "workspace_session=" + owner,
+          "Content-Type": "application/json",
+        },
+        ...(data ? { body: JSON.stringify(data) } : {}),
+      });
+    const id = randomUUID(),
+      approvalId = randomUUID(),
+      fileId = randomUUID();
+    store.add({
+      id,
+      owner: "owner-a",
+      runner: "runner-a",
+      provider: "codex",
+      prompt: "PRIVATE_TASK",
+      mode: "read-only",
+    });
+    store.set("checkpoint:" + id, { summary: "PRIVATE_CHECKPOINT" });
+    store.set("approval:" + approvalId, {
+      taskId: id,
+      status: "pending",
+      expires: Date.now() + 60000,
+    });
+    const uploaded = await fetch(
+      origin + "/api/files?id=" + fileId + "&name=fixture.txt",
+      {
+        method: "POST",
+        headers: { cookie: "workspace_session=owner-a" },
+        body: "PRIVATE_FILE",
+      },
+    );
+    assert.equal(uploaded.status, 201);
+    assert.equal((await api("owner-b", "task?id=" + id)).status, 404);
+    assert.equal(
+      (await api("owner-b", "approval", { id: approvalId, allow: true }))
+        .status,
+      404,
+    );
+    assert.equal(store.get("approval:" + approvalId).status, "pending");
+    assert.equal(
+      (
+        await api("owner-b", "control", {
+          runner: "runner-a",
+          action: "workspaces",
+        })
+      ).status,
+      400,
+    );
+    const otherFiles = await api("owner-b", "files/" + fileId);
+    assert.notEqual(otherFiles.status, 200);
+    assert.ok(!(await otherFiles.text()).includes("PRIVATE_FILE"));
+    assert.deepEqual((await (await api("owner-b", "state")).json()).tasks, []);
+    const own = await (await api("owner-a", "task?id=" + id)).json();
+    assert.equal(own.task.prompt, "PRIVATE_TASK");
+    assert.equal(own.checkpoint.summary, "PRIVATE_CHECKPOINT");
+    const download = await api("owner-a", "files/" + fileId + "?download=1");
+    assert.equal(await download.text(), "PRIVATE_FILE");
+    assert.match(download.headers.get("content-disposition"), /^attachment/);
+    assert.equal(download.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(
+      (await api("owner-a", "approval", { id: approvalId, allow: true }))
+        .status,
+      200,
+    );
+    assert.equal(
+      (await api("owner-a", "approval", { id: approvalId, allow: false }))
+        .status,
+      400,
+    );
+  } finally {
+    store?.close();
+    hub.kill("SIGTERM");
+    await new Promise((r) => hub.once("exit", r));
+    await rm(root, { recursive: true, force: true });
+  }
+});

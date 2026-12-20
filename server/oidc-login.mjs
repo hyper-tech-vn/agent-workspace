@@ -22,6 +22,12 @@ export class OidcLogin {
     this.secret = env.WORKSPACE_OIDC_CLIENT_SECRET;
     this.owner = env.WORKSPACE_OIDC_OWNER_SUB;
     this.email = env.WORKSPACE_OIDC_OWNER_EMAIL || "";
+    this.owners = new Map([[this.owner, this.email]]);
+    for (const owner of JSON.parse(env.WORKSPACE_OIDC_OWNERS_JSON || "[]")) {
+      if (typeof owner.sub !== "string" || !owner.sub)
+        throw Error("Explicit owner identity required");
+      this.owners.set(owner.sub, owner.email || "");
+    }
     if (
       !this.origin.startsWith("https://") ||
       this.issuer.protocol !== "https:" ||
@@ -109,13 +115,15 @@ export class OidcLogin {
       });
     const identity = tokens.claims();
     if (!identity) throw Error("Missing identity");
+    const email = this.owners.get(identity.sub);
+    if (email === undefined) throw Error("Account is not allowed");
     const claims =
-      this.email &&
+      email &&
       (typeof identity.email !== "string" ||
         typeof identity.email_verified !== "boolean")
         ? await oidc.fetchUserInfo(config, tokens.access_token, identity.sub)
         : identity;
-    return authorizeIdentity(claims, this.owner, this.email);
+    return authorizeIdentity(claims, identity.sub, email);
   }
   clearCookie() {
     return `${cookieName}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;

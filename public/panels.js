@@ -1,0 +1,481 @@
+const el = (tag, attrs = {}, ...children) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (k === "class") n.className = v;
+    else n.setAttribute(k, v);
+  }
+  for (const c of children.flat())
+    if (c !== null && c !== undefined)
+      n.append(typeof c === "string" ? document.createTextNode(c) : c);
+  return n;
+};
+const button = (text, fn, attrs = {}) =>
+  el("button", { type: "button", onclick: fn, ...attrs }, text);
+function modal(title) {
+  const body = el("section", { class: "panel-body" }),
+    dialog = el(
+      "dialog",
+      { class: "panel-dialog" },
+      el(
+        "header",
+        {},
+        el("strong", {}, title),
+        button("Close", () => dialog.close()),
+      ),
+      body,
+    );
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  return { dialog, body };
+}
+export function fileCard(file) {
+  const href = "/api/files/" + encodeURIComponent(file.id);
+  const link = el(
+    "a",
+    { href: href + "?download=1", download: file.name },
+    "Download",
+  );
+  const card = el(
+    "div",
+    { class: "file-card" },
+    el("span", {}, file.name),
+    link,
+  );
+  if (file.mime.startsWith("image/"))
+    card.prepend(
+      button(
+        el("img", { src: href, alt: file.name, loading: "lazy" }),
+        () => imageViewer(file),
+        { "aria-label": "Open " + file.name, class: "image-thumb" },
+      ),
+    );
+  return card;
+}
+export function imageViewer(file) {
+  const { body } = modal(file.name),
+    image = el("img", { src: "/api/files/" + file.id, alt: file.name }),
+    surface = el("div", { class: "image-surface" }, image);
+  let zoom = 1;
+  body.append(
+    el(
+      "div",
+      { class: "panel-toolbar" },
+      button("−", () => {
+        zoom = Math.max(0.25, zoom - 0.25);
+        image.style.width = zoom * 100 + "%";
+      }),
+      button("+", () => {
+        zoom = Math.min(4, zoom + 0.25);
+        image.style.width = zoom * 100 + "%";
+      }),
+      el(
+        "a",
+        { href: "/api/files/" + file.id + "?download=1", download: file.name },
+        "Download",
+      ),
+    ),
+    surface,
+  );
+}
+export function approvalCard(a, post, refresh) {
+  const card = el(
+    "section",
+    { class: "approval-card" },
+    el("strong", {}, a.title),
+    el("pre", {}, JSON.stringify(a.details, null, 2)),
+  );
+  const questions = a.details?.questions || a.details?.input?.questions,
+    inputs = [];
+  if (Array.isArray(questions))
+    for (const q of questions) {
+      const input = el("input", {
+        "aria-label": q.question || q.id,
+        placeholder: q.question || "Answer",
+      });
+      card.append(el("label", {}, q.question || q.id, input));
+      inputs.push([q, input]);
+    }
+  const fields = [];
+  if (a.kind === "form") {
+    for (const [key, field] of Object.entries(
+      a.details?.requestedSchema?.properties || {},
+    )) {
+      let input;
+      if (Array.isArray(field.enum)) {
+        input = el(
+          "select",
+          { "aria-label": field.title || key },
+          el("option", { value: "" }, "Choose…"),
+          ...field.enum.map((value, index) =>
+            el(
+              "option",
+              { value: String(index) },
+              String(field.enumNames?.[index] || value),
+            ),
+          ),
+        );
+      } else if (field.type === "boolean") {
+        input = el(
+          "select",
+          { "aria-label": field.title || key },
+          el("option", { value: "" }, "Choose…"),
+          el("option", { value: "true" }, "Yes"),
+          el("option", { value: "false" }, "No"),
+        );
+      } else
+        input = el("input", {
+          "aria-label": field.title || key,
+          type: ["number", "integer"].includes(field.type) ? "number" : "text",
+        });
+      card.append(el("label", {}, field.title || key, input));
+      fields.push({ key, field, input });
+    }
+  }
+  const error = el("p", { class: "error" }),
+    send = async (allow) => {
+      for (const b of card.querySelectorAll("button")) b.disabled = true;
+      try {
+        const data = { id: a.id, allow };
+        if (allow && a.kind === "form") {
+          data.input = {};
+          for (const { key, field, input } of fields) {
+            if (
+              input.value === "" &&
+              a.details.requestedSchema.required?.includes(key)
+            )
+              throw Error("Choose or enter " + key);
+            if (input.value === "") continue;
+            data.input[key] = field.enum
+              ? field.enum[Number(input.value)]
+              : field.type === "boolean"
+                ? input.value === "true"
+                : ["number", "integer"].includes(field.type)
+                  ? Number(input.value)
+                  : input.value;
+          }
+        }
+        if (allow && inputs.length) {
+          data.answers = Object.fromEntries(
+            inputs.map(([q, n]) => [
+              q.id || q.question,
+              { answers: [n.value] },
+            ]),
+          );
+          if (a.provider === "claude")
+            data.input = {
+              ...a.details.input,
+              answers: Object.fromEntries(
+                inputs.map(([q, n]) => [q.question, n.value]),
+              ),
+            };
+        }
+        await post("approval", data);
+        await refresh();
+      } catch (e) {
+        error.textContent = e.message;
+        for (const b of card.querySelectorAll("button")) b.disabled = false;
+      }
+    };
+  card.append(
+    el(
+      "div",
+      { class: "panel-toolbar" },
+      button(
+        inputs.length
+          ? "Send answer"
+          : a.choices?.includes("allow-turn")
+            ? "Allow this turn"
+            : "Allow once",
+        () => send(true),
+      ),
+      button("Deny", () => send(false)),
+    ),
+    error,
+  );
+  return card;
+}
+export async function openWorkspace(post, runner) {
+  const { body } = modal("Workspace"),
+    error = el("p", { class: "error" }),
+    view = el("div", { class: "workspace-view" }),
+    project = el("select", { "aria-label": "Repository" }),
+    worktree = el("select", { "aria-label": "Worktree" }),
+    status = el("pre", { class: "git-status" }),
+    actions = el("div", { class: "panel-toolbar" });
+  body.append(
+    el("div", { class: "panel-toolbar" }, project, worktree),
+    status,
+    actions,
+    error,
+    view,
+  );
+  const control = (action, args = {}) =>
+    post("control", { runner, action, args });
+  let projects = [],
+    currentPath = "",
+    selectionVersion = 0,
+    browseVersion = 0;
+  const showError = (e) => {
+    error.textContent = e.message;
+  };
+  async function browse(path = "") {
+    const version = ++browseVersion,
+      selectedProject = project.value,
+      selectedWorktree = worktree.value;
+    try {
+      const result = await control("browse", {
+        project: project.value,
+        worktree: worktree.value,
+        path,
+      });
+      if (
+        version !== browseVersion ||
+        project.value !== selectedProject ||
+        worktree.value !== selectedWorktree
+      )
+        return;
+      currentPath = path;
+      view.replaceChildren();
+      if (path)
+        view.append(
+          button("← Parent", () =>
+            browse(path.split("/").slice(0, -1).join("/")),
+          ),
+        );
+      view.append(
+        el(
+          "p",
+          {},
+          "workspace/" +
+            (projects
+              .find((p) => p.id === project.value)
+              ?.worktrees.find((w) => w.id === worktree.value)?.path ||
+              project.value) +
+            "/" +
+            path,
+        ),
+      );
+      if (result.entries) {
+        for (const item of result.entries)
+          view.append(
+            button(
+              (item.directory ? "📁 " : "") + item.name,
+              () => browse(item.path),
+              { class: "tree-entry" },
+            ),
+          );
+      } else view.append(el("pre", { class: "file-preview" }, result.text));
+    } catch (e) {
+      showError(e);
+    }
+  }
+  async function gitOperation(operation) {
+    try {
+      error.textContent = "";
+      const plan = await control("git-plan", {
+          project: project.value,
+          worktree: worktree.value,
+          operation,
+        }),
+        review = el(
+          "section",
+          { class: "approval-card" },
+          el("strong", {}, "Review Git operation"),
+          el("pre", {}, JSON.stringify(plan, null, 2)),
+        );
+      review.append(
+        button("Execute this plan", async (event) => {
+          event.currentTarget.disabled = true;
+          try {
+            const result = await control("git-apply", { planId: plan.id });
+            review.append(el("pre", {}, JSON.stringify(result, null, 2)));
+            await load();
+          } catch (e) {
+            showError(e);
+          }
+        }),
+      );
+      view.prepend(review);
+    } catch (e) {
+      showError(e);
+    }
+  }
+  async function selected() {
+    const version = ++selectionVersion;
+    ++browseVersion;
+    status.textContent = "Loading worktree…";
+    actions.replaceChildren();
+    view.replaceChildren();
+    error.textContent = "";
+    try {
+      const s = await control("git-status", {
+        project: project.value,
+        worktree: worktree.value,
+      });
+      if (version !== selectionVersion) return;
+      status.textContent = `${s.kind === "main" ? "MAIN — protected" : "FEATURE"} · ${s.branch}\n${s.head}\n${s.changes || "Clean working tree"}`;
+      actions.replaceChildren(
+        button("Update main (fast-forward)", () => gitOperation("sync-main")),
+      );
+      if (s.kind === "feature")
+        actions.append(
+          button("Merge main → feature", () => gitOperation("merge-main")),
+          button("Push feature", () => gitOperation("push-feature")),
+          button("Merge feature → main (PR)", () => gitOperation("merge-pr")),
+          button("Clean merged feature", () => gitOperation("cleanup")),
+        );
+      await browse();
+    } catch (e) {
+      showError(e);
+    }
+  }
+  async function fillWorktrees(preferred = "main") {
+    worktree.replaceChildren();
+    const p = projects.find((p) => p.id === project.value);
+    for (const w of p?.worktrees || [])
+      worktree.append(
+        el(
+          "option",
+          { value: w.id },
+          `${w.kind === "main" ? "main" : w.branch}${w.protected && w.kind !== "main" ? " · imported/protected" : ""}`,
+        ),
+      );
+    worktree.value = (p?.worktrees || []).some((w) => w.id === preferred)
+      ? preferred
+      : "main";
+    await selected();
+  }
+  async function load() {
+    const data = await control("workspaces");
+    projects = data.projects;
+    const old = project.value,
+      oldWorktree = worktree.value;
+    project.replaceChildren(
+      ...projects.map((p) => el("option", { value: p.id }, p.name)),
+    );
+    if (projects.some((p) => p.id === old)) project.value = old;
+    await fillWorktrees(project.value === old ? oldWorktree : "main");
+  }
+  project.addEventListener("change", () => void fillWorktrees("main"));
+  worktree.addEventListener("change", () => void selected());
+  await load().catch(showError);
+}
+export function openBrowser(post, runner) {
+  const { dialog, body } = modal("Browser"),
+    token =
+      sessionStorage.getItem("workspace.browser-token") || crypto.randomUUID();
+  sessionStorage.setItem("workspace.browser-token", token);
+  let active = false,
+    busy = false;
+  const error = el("p", { class: "error" }),
+    address = el("input", {
+      "aria-label": "Browser address",
+      placeholder: "https://…",
+    }),
+    image = el("img", { alt: "Remote browser", class: "browser-image" }),
+    text = el("input", {
+      type: "password",
+      "aria-label": "Type directly into browser",
+      autocomplete: "off",
+      placeholder: "Click a field in the image, then type here",
+    });
+  const take = button("Take control", () => act(active ? "release" : "take"));
+  async function act(action, values = {}) {
+    if (busy) return;
+    busy = true;
+    error.textContent = "";
+    try {
+      const result = await post("control", {
+        runner,
+        action: "browser",
+        args: { action, token, ...values },
+      });
+      if (action === "take") active = true;
+      if (action === "release") active = false;
+      if (result.image) image.src = result.image;
+      take.textContent = active ? "Return control to agent" : "Take control";
+      if (active && !["screenshot", "status"].includes(action)) {
+        const shot = await post("control", {
+          runner,
+          action: "browser",
+          args: { action: "screenshot", token },
+        });
+        if (shot.image) image.src = shot.image;
+      }
+      return true;
+    } catch (e) {
+      error.textContent =
+        e.message + " Inspect the screen before repeating any action.";
+      return false;
+    } finally {
+      busy = false;
+    }
+  }
+  image.addEventListener("click", (e) => {
+    if (!active || busy) return;
+    const r = image.getBoundingClientRect();
+    void act("click", {
+      x: ((e.clientX - r.left) * image.naturalWidth) / r.width,
+      y: ((e.clientY - r.top) * image.naturalHeight) / r.height,
+    });
+  });
+  body.append(
+    el(
+      "p",
+      {},
+      "The agent pauses browser control while you hold it. Login stays in the native browser profile.",
+    ),
+    take,
+    error,
+    el(
+      "form",
+      {
+        onsubmit: (e) => {
+          e.preventDefault();
+          if (active) void act("navigate", { url: address.value });
+        },
+      },
+      address,
+      el("button", { type: "submit" }, "Open"),
+      button("Refresh image", () => act("screenshot")),
+    ),
+    image,
+    el(
+      "form",
+      {
+        onsubmit: async (e) => {
+          e.preventDefault();
+          if (active && text.value && (await act("type", { text: text.value })))
+            text.value = "";
+        },
+      },
+      text,
+      el("button", { type: "submit" }, "Type into browser"),
+    ),
+    el(
+      "div",
+      { class: "panel-toolbar" },
+      ...[
+        "Tab",
+        "Shift+Tab",
+        "Enter",
+        "Backspace",
+        "Escape",
+        "ControlOrMeta+A",
+      ].map((key) => button(key, () => active && act("key", { key }))),
+      button("Scroll up", () => active && act("scroll", { delta: -500 })),
+      button("Scroll down", () => active && act("scroll", { delta: 500 })),
+    ),
+  );
+  const poll = setInterval(() => {
+    if (active && !busy && document.visibilityState === "visible")
+      void act("screenshot");
+  }, 5000);
+  dialog.addEventListener("close", () => {
+    clearInterval(poll);
+    if (active) void act("release");
+  });
+  void act("status");
+}

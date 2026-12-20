@@ -59,6 +59,6 @@ Provider credentials remain on the runner, but prompts and projected responses a
 npm test
 ```
 
-See [provider handoff architecture](docs/provider-handoff.md) and [runtime architecture](docs/architecture.md). This repository contains only generic source and no company deployment, private skills, account material or previous private Git history.
+See [Git and worktree rules](docs/git-workspaces.md), [provider handoff architecture](docs/provider-handoff.md) and [runtime architecture](docs/architecture.md). This repository contains only generic source and no company deployment, private skills, account material or previous private Git history.
 
 MIT licensed. Native CLIs remain governed by their respective provider terms.
