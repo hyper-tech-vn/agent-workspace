@@ -109,3 +109,43 @@ test("shared skills use metadata until requested and context cannot escape the s
     await rm(outside, { recursive: true, force: true });
   }
 });
+
+test("native resume receives changed shared skills and project instruction references without a provider switch", async () => {
+  const root = await mkdtemp(join(tmpdir(), "workspace-resume-catalog-")),
+    shared = join(root, "shared"),
+    store = new Store(":memory:");
+  try {
+    await writeFile(join(root, "AGENTS.md"), "Check the selected project.");
+    const first = {
+      id: "catalog-one",
+      runner: "runner",
+      provider: "codex",
+      mode: "read-only",
+      prompt: "Inspect the project",
+    };
+    store.add(first);
+    store.status(first.id, "completed", "same-native-session");
+    await mkdir(join(shared, "fresh-skill"), { recursive: true });
+    await writeFile(
+      join(shared, "fresh-skill", "SKILL.md"),
+      "---\nname: fresh-skill\ndescription: A newly installed shared skill.\n---\nPRIVATE_SKILL_BODY",
+    );
+    const next = {
+      ...first,
+      id: "catalog-two",
+      previous: first.id,
+      prompt: "Continue",
+    };
+    store.add(next);
+    const turn = await prepareTurn(store, next, root, {
+      sharedSkillRoots: [shared],
+    });
+    assert.equal(turn.nativeId, "same-native-session");
+    assert.match(turn.prompt, /fresh-skill/);
+    assert.match(turn.prompt, /AGENTS.md/);
+    assert.ok(!turn.prompt.includes("PRIVATE_SKILL_BODY"));
+  } finally {
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
