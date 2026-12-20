@@ -13,11 +13,11 @@ for await(const line of createInterface({input:process.stdin})){
  if(r.method==='initialize')send({id:r.id,result:{agentCapabilities:{loadSession:true,promptCapabilities:{image:true}}}});
  else if(r.method==='thread/start')send({id:r.id,result:{thread:{id:'codex-fixture'}}});
  else if(r.method==='turn/start'){send({id:r.id,result:{turn:{id:'turn'}}});send({id:99,method:'mcpServer/elicitation/request',params:{threadId:'codex-fixture',serverName:'brain',mode:'form',message:'Allow task_context?',requestedSchema:{type:'object',properties:{}}}});}
- else if(r.id===99){if(r.result?.action!=='accept')process.exit(2);send({method:'item/completed',params:{threadId:'codex-fixture',item:{id:'answer',type:'agentMessage',text:'MCP_ALLOWED'}}});send({method:'turn/completed',params:{threadId:'codex-fixture',turn:{status:'completed'}}});}
+ else if(r.id===99){if(r.result?.action!=='accept')process.exit(2);send({method:'item/completed',params:{threadId:'codex-fixture',item:{id:'answer',type:'agentMessage',text:'MCP_ALLOWED'}}});send({method:'thread/tokenUsage/updated',params:{threadId:'codex-fixture',tokenUsage:{last:{totalTokens:123},total:{totalTokens:9999},modelContextWindow:400000}}});send({method:'turn/completed',params:{threadId:'codex-fixture',turn:{status:'completed'}}});}
  else if(r.method==='session/new')send({id:r.id,result:{sessionId:'agy-fixture'}});
  else if(r.method==='session/set_mode')send({id:r.id,result:{}});
  else if(r.method==='session/prompt'){turn=r.id;send({id:88,method:'session/request_permission',params:{sessionId:'agy-fixture',toolCall:{title:'fixture'},options:[{kind:'allow_always',optionId:'always'},{kind:'allow_once',optionId:'once'},{kind:'reject_once',optionId:'deny'}]}});}
- else if(r.id===88){if(r.result?.outcome?.optionId!=='once')process.exit(3);send({method:'session/update',params:{update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'ONCE_ONLY'}}}});send({id:turn,result:{stopReason:'end_turn'}});}
+ else if(r.id===88){if(r.result?.outcome?.optionId!=='once')process.exit(3);send({method:'session/update',params:{update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'ONCE_ONLY'}}}});send({method:'session/update',params:{update:{sessionUpdate:'usage_update',used:0,size:1048576}}});send({id:turn,result:{stopReason:'end_turn'}});}
 }
 `;
 test("native MCP approval is forwarded and final Codex messages survive without deltas; ACP never chooses permanent approval", async () => {
@@ -55,6 +55,11 @@ test("native MCP approval is forwarded and final Codex messages survive without 
       "completed",
     );
     assert.equal(requests[0].kind, "form");
+    const codexContext = events.find(
+      (e) => e.type === "provider-usage" && e.provider === "codex",
+    ).context;
+    assert.equal(codexContext.usedTokens, 123);
+    assert.equal(codexContext.limitTokens, 400000);
     assert.ok(
       events.some((e) => e.type === "message" && e.text === "MCP_ALLOWED"),
     );
@@ -69,6 +74,11 @@ test("native MCP approval is forwarded and final Codex messages survive without 
       "completed",
     );
     assert.ok(events.some((e) => e.text === "ONCE_ONLY"));
+    const agyContext = events.find(
+      (e) => e.type === "provider-usage" && e.provider === "antigravity",
+    ).context;
+    assert.equal(agyContext.usedTokens, 0);
+    assert.equal(agyContext.limitTokens, 1048576);
   } finally {
     process.env.PATH = oldPath;
     await rm(root, { recursive: true, force: true });
