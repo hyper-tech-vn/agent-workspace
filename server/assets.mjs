@@ -7,6 +7,7 @@ const names = [
   "app.js",
   "style.css",
   "panels.js",
+  "connections.js",
   "usage.js",
   "profile.js",
   "recovery.js",

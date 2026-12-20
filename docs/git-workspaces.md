@@ -4,6 +4,11 @@ Each configured repository has one protected `main` worktree, visible at
 `workspace/<repository>/main`. Task changes live in separate feature worktrees at
 `workspace/<repository>/features/<conversation-id>`, on `brain/<conversation-id>`.
 Continuing a conversation or switching providers retains that feature worktree.
+A conversation can open related repositories through `repository_workspace`, each
+with its own feature and Git receipts. The protected `main` folder tracks the
+configured `baseBranch` (default `main`); all sync, merge, PR and cleanup operations
+use that actual branch. Plain folders connect without initializing Git and retain
+their original files; they have no Git actions.
 The Workspace panel lists both kinds and allows directory and text-file browsing.
 Private authentication files, repository internals and generated directories are
 excluded from previews.

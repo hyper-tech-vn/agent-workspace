@@ -1,3 +1,4 @@
+import { openConnections, openArchitecture } from "./connections.js";
 const el = (tag, attrs = {}, ...children) => {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -213,6 +214,14 @@ export async function openWorkspace(post, runner) {
   );
   const control = (action, args = {}) =>
     post("control", { runner, action, args });
+  body.prepend(
+    el(
+      "div",
+      { class: "panel-toolbar" },
+      button("Connect repositories", () => openConnections(post, runner, load)),
+      button("Architecture", () => openArchitecture(post, runner)),
+    ),
+  );
   let projects = [],
     currentPath = "",
     selectionVersion = 0,
@@ -315,6 +324,12 @@ export async function openWorkspace(post, runner) {
         worktree: worktree.value,
       });
       if (version !== selectionVersion) return;
+      if (s.kind === "folder") {
+        status.textContent = "FOLDER · original files · Git not initialized";
+        actions.replaceChildren();
+        await browse();
+        return;
+      }
       status.textContent = `${s.kind === "main" ? "MAIN — protected" : "FEATURE"} · ${s.branch}\n${s.head}\n${s.changes || "Clean working tree"}`;
       actions.replaceChildren(
         button("Update main (fast-forward)", () => gitOperation("sync-main")),
@@ -334,17 +349,25 @@ export async function openWorkspace(post, runner) {
   async function fillWorktrees(preferred = "main") {
     worktree.replaceChildren();
     const p = projects.find((p) => p.id === project.value);
+    if (!p || p.empty) {
+      status.textContent = p?.empty
+        ? "Empty repository — no base commit yet. Initialize it through an explicit repository task first."
+        : "Connect a folder or GitHub repository to start.";
+      actions.replaceChildren();
+      view.replaceChildren();
+      return;
+    }
     for (const w of p?.worktrees || [])
       worktree.append(
         el(
           "option",
           { value: w.id },
-          `${w.kind === "main" ? "main" : w.branch}${w.protected && w.kind !== "main" ? " · imported/protected" : ""}`,
+          `${w.kind === "folder" ? "folder · no Git" : w.kind === "main" ? "main" : w.branch}${w.protected && w.kind !== "main" ? " · imported/protected" : ""}`,
         ),
       );
     worktree.value = (p?.worktrees || []).some((w) => w.id === preferred)
       ? preferred
-      : "main";
+      : p?.worktrees[0]?.id || "main";
     await selected();
   }
   async function load() {

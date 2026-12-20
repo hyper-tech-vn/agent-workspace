@@ -290,3 +290,107 @@ test("squash-merged cleanup verifies exact PR head and preserves main and remote
     await f.cleanup();
   }
 });
+
+test("one conversation opens distinct repository features without replacing its primary workspace", async () => {
+  const f = await fixture();
+  try {
+    const second = join(f.root, "second");
+    execFileSync("git", ["clone", join(f.root, "origin.git"), second], {
+      stdio: "ignore",
+    });
+    f.projects.projects.push({ id: "second", path: second });
+    const id = randomUUID(),
+      task = {
+        id,
+        conversationId: id,
+        project: "demo",
+        mode: "workspace-write",
+      };
+    const primary = await f.projects.workspace(task),
+      related = await f.projects.workspace({ ...task, project: "second" });
+    assert.notEqual(primary.cwd, related.cwd);
+    assert.equal(primary.branch, related.branch);
+    assert.equal(f.store.get("workspace:" + id).project, "demo");
+    assert.deepEqual(await f.projects.workspace(task), primary);
+    assert.deepEqual(
+      await f.projects.workspace({ ...task, project: "second" }),
+      related,
+    );
+    assert.equal((await f.projects.selected("demo", "main")).kind, "main");
+    assert.equal((await f.projects.selected("second", "main")).kind, "main");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("protected main folder tracks the configured base; feature operations never target a different main branch", async () => {
+  const f = await fixture();
+  try {
+    const branch = "release/stable";
+    await git(f.source, ["branch", branch, "main"]);
+    await git(f.source, ["push", "origin", branch]);
+    await git(f.source, [
+      "worktree",
+      "add",
+      join(f.root, "original-main"),
+      "main",
+    ]);
+    f.projects.projects[0].baseBranch = branch;
+    const list = await f.projects.list();
+    assert.equal(
+      list[0].worktrees.find((w) => w.kind === "main").branch,
+      branch,
+    );
+    assert.equal(
+      list[0].worktrees.find((w) => w.branch === "main").kind,
+      "feature",
+    );
+    const id = randomUUID(),
+      w = await f.projects.workspace({
+        id,
+        project: "demo",
+        mode: "workspace-write",
+      });
+    const beforeMain = await git(f.source, ["rev-parse", "main"]),
+      main = await f.projects.selected("demo", "main");
+    await writeFile(join(main.cwd, "stable.txt"), "stable");
+    await git(main.cwd, ["add", "stable.txt"]);
+    await git(main.cwd, ["commit", "-m", "stable"]);
+    await git(main.cwd, ["push", "origin", branch]);
+    const plan = await f.projects.plan("demo", id, "merge-main");
+    await f.projects.apply(plan.id);
+    assert.equal(
+      (await f.projects.browse("demo", id, "stable.txt")).text,
+      "stable",
+    );
+    assert.equal(await git(f.source, ["rev-parse", "main"]), beforeMain);
+    assert.equal(await git(main.cwd, ["branch", "--show-current"]), branch);
+    assert.notEqual(w.cwd, main.cwd);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("empty and read-only repositories remain visible and cannot silently become edit workspaces", async () => {
+  const f = await fixture();
+  try {
+    f.projects.projects[0].readOnly = true;
+    await assert.rejects(
+      f.projects.workspace({
+        id: randomUUID(),
+        project: "demo",
+        mode: "workspace-write",
+      }),
+      /read-only/,
+    );
+    await assert.rejects(
+      f.projects.plan("demo", "main", "sync-main"),
+      /read-only/,
+    );
+    f.projects.projects[0].empty = true;
+    assert.deepEqual((await f.projects.list())[0].worktrees, []);
+    await assert.rejects(f.projects.selected("demo", "main"), /empty/);
+  } finally {
+    await f.cleanup();
+  }
+});

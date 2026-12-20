@@ -30,6 +30,14 @@ Click **Connect a runner**, then paste the five-minute code printed in that term
 
 Choose a runner, provider and permission mode, then send a task. Different conversations can run concurrently. Close and reopen the page to return to your last chat. A network interruption refreshes state without starting a new task. A runner restart reconnects to surviving detached workers. If a worker no longer exists, its unfinished task becomes uncertain and is never automatically replayed.
 
+## Repository connections
+
+Open **Workspace → Connect repositories** to use an existing folder or clone
+repositories with the GitHub CLI account on the runner. Select all repositories
+in an organization when needed. **Architecture** and shared task tools provide
+source-backed context across repositories, with a separate feature per Git repo.
+See [connections and architecture](docs/repository-connections.md).
+
 ## Native authentication
 
 Use the provider's normal login on the runner machine:
