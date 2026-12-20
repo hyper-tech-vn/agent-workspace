@@ -1,0 +1,84 @@
+# Supply an immutable image digest and your own HTTPS origin before applying.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: agent-workspace-state
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-workspace
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: agent-workspace
+  template:
+    metadata:
+      labels:
+        app: agent-workspace
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: hub
+          image: YOUR_REGISTRY/agent-workspace@sha256:REPLACE_WITH_DIGEST
+          ports:
+            - containerPort: 4400
+          env:
+            - name: WORKSPACE_ORIGIN
+              value: https://workspace.example.org
+            - name: WORKSPACE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: agent-workspace-bootstrap
+                  key: password
+          volumeMounts:
+            - name: state
+              mountPath: /data
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          readinessProbe:
+            tcpSocket:
+              port: 4400
+          livenessProbe:
+            tcpSocket:
+              port: 4400
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: agent-workspace-state
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-workspace
+spec:
+  selector:
+    app: agent-workspace
+  ports:
+    - port: 4400
+      targetPort: 4400

@@ -1,0 +1,594 @@
+const root = document.querySelector("#app");
+const state = {
+  runners: [],
+  tasks: [],
+  selected: localStorage.getItem("workspace.chat") || "",
+  detail: null,
+  connection: "connecting",
+  busy: false,
+  authenticated: false,
+};
+let source,
+  retry,
+  syncing = false,
+  pending = false,
+  refreshTimer;
+const drafts = new Map();
+const el = (tag, attrs = {}, ...children) => {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key === "class") node.className = value;
+    else node.setAttribute(key, value);
+  }
+  for (const child of children.flat())
+    if (child !== null && child !== undefined)
+      node.append(
+        typeof child === "string" ? document.createTextNode(child) : child,
+      );
+  return node;
+};
+const button = (label, action, attrs = {}) =>
+  el("button", { type: "button", onclick: action, ...attrs }, label);
+const relative = (ms) => {
+  const n = Math.max(0, Math.floor((Date.now() - ms) / 60000));
+  return n < 1
+    ? "now"
+    : n < 60
+      ? `${n}m ago`
+      : n < 1440
+        ? `${Math.floor(n / 60)}h ago`
+        : `${Math.floor(n / 1440)}d ago`;
+};
+async function api(path, options = {}) {
+  const response = await fetch("/api/" + path, {
+    ...options,
+    signal: options.signal || AbortSignal.timeout(30000),
+    headers: { "Content-Type": "application/json", ...options.headers },
+  });
+  const data = await response.json();
+  if (response.status === 401 && path !== "login") {
+    state.authenticated = false;
+    login();
+    throw Error("Sign in required");
+  }
+  if (!response.ok) throw Error(data.error || "Request failed");
+  return data;
+}
+const post = (path, data) =>
+  api(path, { method: "POST", body: JSON.stringify(data) });
+function login() {
+  source?.close();
+  root.replaceChildren();
+  const password = el("input", {
+      type: "password",
+      autocomplete: "current-password",
+      placeholder: "Workspace password",
+      required: "",
+      "aria-label": "Workspace password",
+    }),
+    error = el("p", { class: "error" });
+  const form = el(
+    "form",
+    {
+      class: "login",
+      onsubmit: async (e) => {
+        e.preventDefault();
+        try {
+          await post("login", { password: password.value });
+          await sync();
+          connect();
+        } catch (e) {
+          error.textContent = e.message;
+        }
+      },
+    },
+    el("div", { class: "mark" }, "◈"),
+    el("h1", {}, "Your agents. Your workspace."),
+    el("p", {}, "Sign in to connect the coding tools on your own machine."),
+    password,
+    el("button", { type: "submit", class: "primary" }, "Open workspace"),
+    error,
+  );
+  root.append(form);
+}
+function setSelected(id) {
+  const input = document.querySelector("#prompt");
+  drafts.set(state.selected, input?.value || "");
+  if (input) input.value = drafts.get(id) || "";
+  const provider = document.querySelector("#provider"),
+    task = state.tasks.find((t) => t.id === id);
+  if (provider && task) provider.value = task.provider;
+  state.selected = id;
+  localStorage.setItem("workspace.chat", id);
+  history.replaceState(null, "", id ? "?task=" + encodeURIComponent(id) : "/");
+  state.detail = null;
+  void sync();
+  document.body.classList.remove("nav-open");
+}
+function select(label, items, value) {
+  const node = el("select", { "aria-label": label });
+  for (const [id, name] of items)
+    node.append(el("option", { value: id }, name));
+  node.value = value || items[0]?.[0] || "";
+  return node;
+}
+function render() {
+  if (!state.authenticated) return;
+  const focused = document.activeElement,
+    focusId = focused?.id,
+    selection =
+      focused?.selectionStart !== undefined
+        ? [focused.selectionStart, focused.selectionEnd]
+        : null;
+  const oldMessages = document.querySelector(".messages"),
+    scroll = oldMessages?.scrollTop || 0,
+    atBottom =
+      !oldMessages ||
+      oldMessages.scrollHeight -
+        oldMessages.scrollTop -
+        oldMessages.clientHeight <
+        80;
+  const savedDraft = document.querySelector("#prompt")?.value || "";
+  const oldRunner = document.querySelector("#runner")?.value,
+    oldProvider = document.querySelector("#provider")?.value,
+    oldMode = document.querySelector("#mode")?.value;
+  root.replaceChildren();
+  const task = state.tasks.find((t) => t.id === state.selected),
+    detail = state.detail;
+  const sidebar = el(
+    "aside",
+    { class: "sidebar" },
+    el(
+      "header",
+      {},
+      el("strong", {}, "◈ Agent Workspace"),
+      button("×", () => document.body.classList.remove("nav-open"), {
+        class: "mobile-only",
+        "aria-label": "Close sidebar",
+      }),
+    ),
+    button("+ New conversation", () => setSelected(""), { class: "new" }),
+    el("div", { class: "section-label" }, "CONVERSATIONS"),
+  );
+  const seen = new Set();
+  for (const item of state.tasks) {
+    let top = item;
+    while (top.previous) {
+      const previous = state.tasks.find((t) => t.id === top.previous);
+      if (!previous) break;
+      top = previous;
+    }
+    if (seen.has(top.id)) continue;
+    seen.add(top.id);
+    sidebar.append(
+      button(
+        [
+          el("span", {}, item.prompt.slice(0, 60)),
+          el("small", {}, `${item.provider} · ${relative(item.created)}`),
+        ],
+        () => setSelected(item.id),
+        { class: "chat " + (item.id === state.selected ? "selected" : "") },
+      ),
+    );
+  }
+  sidebar.append(
+    el(
+      "footer",
+      {},
+      button("Connect a runner", pair),
+      el(
+        "p",
+        {},
+        `${state.runners.filter((r) => r.online).length} runners online`,
+      ),
+      themePicker(),
+    ),
+  );
+  const title = task ? task.prompt.slice(0, 80) : "New conversation";
+  const main = el(
+    "main",
+    {},
+    el(
+      "header",
+      { class: "topbar" },
+      button("☰", () => document.body.classList.toggle("nav-open"), {
+        class: "mobile-only",
+        "aria-label": "Open sidebar",
+      }),
+      el("strong", {}, title),
+      el(
+        "span",
+        { class: "connection " + state.connection },
+        state.connection === "live"
+          ? "Connected"
+          : state.connection === "offline"
+            ? "Offline"
+            : "Reconnecting…",
+      ),
+    ),
+  );
+  if (state.connection !== "live")
+    main.append(
+      el(
+        "div",
+        { class: "notice" },
+        "Received tasks keep running on your runner. Reconnecting only refreshes their status.",
+      ),
+    );
+  const uncertain = localStorage.getItem("workspace.pending");
+  if (uncertain)
+    main.append(
+      el(
+        "div",
+        { class: "notice" },
+        "Send acknowledgement missing. Check conversation history before starting another task. ",
+        button("I checked history", () => {
+          localStorage.removeItem("workspace.pending");
+          render();
+        }),
+      ),
+    );
+  const messages = el("section", { class: "messages", "aria-live": "polite" });
+  if (!task)
+    messages.append(
+      el(
+        "div",
+        { class: "welcome" },
+        el("div", { class: "mark" }, "◈"),
+        el("h1", {}, "What would you like to build?"),
+        el(
+          "p",
+          {},
+          "Choose a runner and a native agent. Keep working from any screen.",
+        ),
+        el(
+          "div",
+          { class: "cards" },
+          ...[
+            "Explore a codebase",
+            "Implement a feature",
+            "Review a change",
+          ].map((text) =>
+            button(text, () => {
+              const input = document.querySelector("#prompt");
+              input.value = text + " ";
+              input.focus();
+            }),
+          ),
+        ),
+      ),
+    );
+  else {
+    const chain = detail?.history || [{ task, events: detail?.events || [] }];
+    for (const turn of chain) {
+      const item = turn.task;
+      messages.append(el("article", { class: "user-message" }, item.prompt));
+      let answer = "",
+        activities = [];
+      for (const row of turn.events) {
+        const e = row.event;
+        if (e.type === "delta") answer += e.text || "";
+        if (e.type === "message")
+          answer = e.replace
+            ? e.text
+            : answer + (answer ? "\n\n" : "") + e.text;
+        if (e.type === "activity") activities.push(e.text);
+        if (e.type === "error") activities.push("Error: " + e.text);
+        if (e.type === "handoff" && e.from !== e.to)
+          messages.append(
+            el(
+              "p",
+              { class: "task-status" },
+              `${e.from} → ${e.to} · shared task context · ${e.resumed ? "resumed native session" : "new native session"}`,
+            ),
+          );
+      }
+      if (activities.length)
+        messages.append(
+          el(
+            "details",
+            {},
+            el("summary", {}, `${activities.length} activity updates`),
+            ...activities.map((t) => el("p", {}, t)),
+          ),
+        );
+      if (answer)
+        messages.append(
+          el(
+            "article",
+            { class: "agent-message" },
+            el("small", {}, item.provider),
+            el("div", { class: "answer" }, answer),
+            button("Copy", () => navigator.clipboard.writeText(answer), {
+              class: "copy",
+            }),
+          ),
+        );
+      messages.append(
+        el(
+          "p",
+          { class: "task-status" },
+          ["queued", "running"].includes(item.status)
+            ? "◌ Running on your machine. You can close this page."
+            : item.status === "uncertain"
+              ? "Runner restarted. Check native history; this task was not replayed."
+              : item.status,
+        ),
+      );
+    }
+  }
+  main.append(messages);
+  const runner = select(
+    "Runner",
+    state.runners.filter((r) => r.online).map((r) => [r.id, r.name]),
+    task?.runner || oldRunner,
+  );
+  runner.id = "runner";
+  const provider = select("Agent", [], null);
+  provider.id = "provider";
+  function fillProviders() {
+    provider.replaceChildren();
+    for (const p of state.runners.find((r) => r.id === runner.value)
+      ?.providers || [])
+      provider.append(el("option", { value: p.id }, p.name));
+    provider.value =
+      oldProvider || task?.provider || provider.options[0]?.value || "";
+    if (!provider.value && provider.options.length) provider.selectedIndex = 0;
+  }
+  fillProviders();
+  runner.addEventListener("change", fillProviders);
+  const mode = select(
+    "Permissions",
+    [
+      ["read-only", "Read / plan"],
+      ["workspace-write", "Edit workspace"],
+    ],
+    task?.mode || oldMode,
+  );
+  mode.id = "mode";
+  if (task) {
+    runner.disabled = true;
+    provider.disabled = !["completed", "failed", "cancelled"].includes(
+      task.status,
+    );
+    mode.disabled = true;
+  }
+  const prompt = el("textarea", {
+    id: "prompt",
+    placeholder: "Describe a task…",
+    rows: "2",
+    "aria-label": "Message",
+  });
+  prompt.value = savedDraft;
+  const error = el("p", { class: "error" });
+  const submit = el(
+    "button",
+    { type: "submit", class: "primary send", "aria-label": "Send task" },
+    "↑",
+  );
+  submit.disabled =
+    state.busy ||
+    Boolean(uncertain) ||
+    state.connection !== "live" ||
+    !runner.value ||
+    Boolean(
+      task && !["completed", "failed", "cancelled"].includes(task.status),
+    );
+  const form = el(
+    "form",
+    {
+      class: "composer",
+      onsubmit: async (e) => {
+        e.preventDefault();
+        if (state.busy || !prompt.value.trim() || submit.disabled) return;
+        state.busy = true;
+        submit.disabled = true;
+        const id = crypto.randomUUID(),
+          text = prompt.value;
+        localStorage.setItem("workspace.pending", id);
+        try {
+          await post("tasks", {
+            id,
+            prompt: text,
+            runner: runner.value,
+            provider: provider.value,
+            mode: mode.value,
+            previous: task?.id,
+          });
+          localStorage.removeItem("workspace.pending");
+          prompt.value = "";
+          state.busy = false;
+          setSelected(id);
+        } catch (e) {
+          state.busy = false;
+          error.textContent =
+            e.message + " Check conversation history before sending again.";
+          await sync();
+        }
+      },
+    },
+    prompt,
+    el(
+      "div",
+      { class: "composer-tools" },
+      runner,
+      provider,
+      mode,
+      task && ["queued", "running"].includes(task.status)
+        ? button("Stop", () => post("stop", { id: task.id }))
+        : null,
+      submit,
+    ),
+    error,
+    el(
+      "small",
+      { class: "muted" },
+      "Native login, instructions and tools stay on the runner. CLI permission prompts are not yet supported in this preview.",
+    ),
+  );
+  prompt.addEventListener("keydown", (e) => {
+    if (
+      e.key === "Enter" &&
+      !e.isComposing &&
+      !e.shiftKey &&
+      (!matchMedia("(max-width:700px)").matches || e.ctrlKey || e.metaKey)
+    ) {
+      e.preventDefault();
+      form.requestSubmit();
+    }
+  });
+  main.append(form);
+  root.append(sidebar, main);
+  messages.scrollTop = atBottom ? messages.scrollHeight : scroll;
+  const restored = focusId && document.getElementById(focusId);
+  if (restored) {
+    restored.focus({ preventScroll: true });
+    if (selection && restored.setSelectionRange)
+      restored.setSelectionRange(...selection);
+  }
+}
+function themePicker() {
+  const picker = select(
+    "Appearance",
+    [
+      ["neutral", "Neutral"],
+      ["codex", "Codex accent"],
+      ["claude", "Claude accent"],
+      ["antigravity", "Antigravity accent"],
+    ],
+    localStorage.getItem("workspace.theme") || "neutral",
+  );
+  document.documentElement.dataset.theme = picker.value;
+  picker.addEventListener("change", () => {
+    document.documentElement.dataset.theme = picker.value;
+    localStorage.setItem("workspace.theme", picker.value);
+  });
+  return picker;
+}
+function pair() {
+  const dialog = el("dialog"),
+    code = el("input", {
+      "aria-label": "Pairing code",
+      placeholder: "Code from runner terminal",
+      autocomplete: "off",
+    }),
+    error = el("p", { class: "error" });
+  dialog.append(
+    el("h2", {}, "Connect your machine"),
+    el(
+      "p",
+      {},
+      "Run the runner on the machine where your CLIs are logged in. Paste its one-use pairing code below.",
+    ),
+    el(
+      "pre",
+      {},
+      `npm run runner -- --hub ${location.origin} --workspace /path/to/project`,
+    ),
+    code,
+    error,
+    button(
+      "Connect",
+      async () => {
+        try {
+          await post("pair", { code: code.value });
+          dialog.close();
+          dialog.remove();
+          await sync();
+        } catch (e) {
+          error.textContent = e.message;
+        }
+      },
+      { class: "primary" },
+    ),
+    button("Cancel", () => {
+      dialog.close();
+      dialog.remove();
+    }),
+  );
+  document.body.append(dialog);
+  dialog.showModal();
+}
+async function sync() {
+  if (syncing) {
+    pending = true;
+    return;
+  }
+  syncing = true;
+  try {
+    do {
+      pending = false;
+      const data = await api("state");
+      Object.assign(state, data, { authenticated: true });
+      const selected = state.selected;
+      if (selected) {
+        const detail = await api("task?id=" + encodeURIComponent(selected));
+        if (state.selected === selected) state.detail = detail;
+        else pending = true;
+      }
+      const id = localStorage.getItem("workspace.pending");
+      if (id && state.tasks.some((t) => t.id === id)) {
+        localStorage.removeItem("workspace.pending");
+        if (!state.selected) setSelected(id);
+      }
+      render();
+    } while (pending);
+  } catch {
+  } finally {
+    syncing = false;
+  }
+}
+function scheduleSync() {
+  if (!refreshTimer)
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null;
+      void sync();
+    }, 200);
+}
+function connect() {
+  clearTimeout(retry);
+  source?.close();
+  if (!state.authenticated) return;
+  if (!navigator.onLine) {
+    state.connection = "offline";
+    render();
+    return;
+  }
+  state.connection = "connecting";
+  const current = new EventSource("/api/events");
+  source = current;
+  current.onopen = () => {
+    if (source !== current) return;
+    state.connection = "live";
+    void sync();
+  };
+  current.onmessage = scheduleSync;
+  current.onerror = () => {
+    if (source !== current) return;
+    current.close();
+    state.connection = navigator.onLine ? "reconnecting" : "offline";
+    render();
+    retry = setTimeout(connect, 2000);
+  };
+}
+for (const name of ["online", "offline", "pageshow"])
+  addEventListener(name, () => {
+    void sync();
+    connect();
+  });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    source?.close();
+    clearTimeout(retry);
+  } else {
+    void sync();
+    connect();
+  }
+});
+state.selected =
+  new URLSearchParams(location.search).get("task") || state.selected;
+void sync().then(connect);
+setInterval(() => {
+  if (!document.hidden) void sync();
+}, 30000);

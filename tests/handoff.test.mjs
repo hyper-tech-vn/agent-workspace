@@ -1,0 +1,100 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, writeFile, rm, symlink } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { Store } from "../server/store.mjs";
+import { prepareTurn, contextCatalog } from "../server/task-context.mjs";
+
+test("one task crosses providers and returns to its own native session with only missing turns", async () => {
+  const root = await mkdtemp(join(tmpdir(), "workspace-handoff-")),
+    store = new Store(":memory:");
+  try {
+    await writeFile(join(root, "AGENTS.md"), "Preserve tests.");
+    const first = {
+      id: "one",
+      runner: "runner",
+      provider: "codex",
+      mode: "read-only",
+      prompt: "Implement the fixture feature",
+    };
+    store.add(first);
+    store.status("one", "completed", "codex-session");
+    store.event("one", {
+      type: "message",
+      text: "Implemented part A; test B pending.",
+    });
+    const second = {
+      ...first,
+      id: "two",
+      provider: "claude",
+      previous: "one",
+      prompt: "Finish test B",
+    };
+    store.add(second);
+    const handoff = await prepareTurn(store, second, root);
+    assert.equal(handoff.nativeId, null);
+    assert.equal(handoff.context.conversationId, "one");
+    assert(handoff.prompt.includes("Implemented part A"));
+    assert.equal(handoff.context.instructions[0].path, "AGENTS.md");
+    store.status("two", "completed", "claude-session");
+    store.event("two", { type: "message", text: "Test B passed." });
+    const third = {
+      ...first,
+      id: "three",
+      provider: "antigravity",
+      previous: "two",
+      prompt: "Review the changes",
+    };
+    store.add(third);
+    store.status("three", "completed", "agy-session");
+    store.event("three", {
+      type: "message",
+      text: "Reviewed, ready for deployment gate.",
+    });
+    const fourth = {
+      ...first,
+      id: "four",
+      previous: "three",
+      prompt: "Continue from review",
+    };
+    store.add(fourth);
+    const resumed = await prepareTurn(store, fourth, root);
+    assert.equal(resumed.nativeId, "codex-session");
+    assert.deepEqual(
+      resumed.context.history.map((r) => r.provider),
+      ["claude", "antigravity"],
+    );
+    assert.equal(resumed.context.goal, first.prompt);
+    assert.equal(resumed.context.conversationId, "one");
+    assert.throws(
+      () => store.add({ ...fourth, id: "racing-client" }),
+      /changed in another client/,
+    );
+    assert.equal(store.task("four").conversationId, "one");
+  } finally {
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+test("shared skills use metadata until requested and context cannot escape the selected workspace", async () => {
+  const root = await mkdtemp(join(tmpdir(), "workspace-skills-")),
+    outside = await mkdtemp(join(tmpdir(), "outside-"));
+  try {
+    const dir = join(root, ".agents/skills/verify-change");
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      join(dir, "SKILL.md"),
+      "---\nname: verify-change\ndescription: >\n  Verify the scoped change\n  with meaningful checks.\n---\nPRIVATE_LONG_SKILL_BODY_NOT_IN_CATALOG",
+    );
+    const catalog = await contextCatalog(root);
+    assert.equal(catalog.skills[0].name, "verify-change");
+    assert(!JSON.stringify(catalog).includes("PRIVATE_LONG_SKILL_BODY"));
+    await writeFile(join(outside, "instructions.md"), "OUTSIDE");
+    await symlink(join(outside, "instructions.md"), join(root, "AGENTS.md"));
+    await assert.rejects(contextCatalog(root), /inside the selected workspace/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,427 @@
+import { createServer } from "node:http";
+import { WebSocketServer, WebSocket } from "ws";
+import {
+  randomBytes,
+  randomUUID,
+  createHash,
+  scryptSync,
+  timingSafeEqual,
+} from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Store } from "./store.mjs";
+
+process.umask(0o077);
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const port = Number(process.env.WORKSPACE_PORT || 4400),
+  host = process.env.WORKSPACE_HOST || "127.0.0.1";
+const origin = new URL(
+  process.env.WORKSPACE_ORIGIN || `http://127.0.0.1:${port}`,
+);
+if (
+  !["127.0.0.1", "localhost", "::1"].includes(host) &&
+  origin.protocol !== "https:"
+)
+  throw Error("Remote hubs require an HTTPS origin");
+const store = new Store(
+  join(
+    resolve(process.env.WORKSPACE_STATE || join(root, ".state", "hub")),
+    "hub.sqlite",
+  ),
+);
+const hash = (value) => createHash("sha256").update(value).digest("hex");
+if (!store.get("password")) {
+  const password =
+      process.env.WORKSPACE_PASSWORD || randomBytes(18).toString("base64url"),
+    salt = randomBytes(16).toString("hex");
+  store.set("password", {
+    salt,
+    digest: scryptSync(password, salt, 32).toString("hex"),
+  });
+  if (!process.env.WORKSPACE_PASSWORD)
+    console.log(`First login password (save locally): ${password}`);
+}
+const runners = new Map(),
+  pending = new Map(),
+  clients = new Set(),
+  attempts = new Map();
+const send = (ws, value) => {
+  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(value));
+};
+const json = (res, status, value) => {
+  res.writeHead(status, {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+  });
+  res.end(JSON.stringify(value));
+};
+const session = (req) => {
+  const token = (req.headers.cookie || "")
+    .split(";")
+    .map((s) => s.trim())
+    .find((s) => s.startsWith("workspace_session="))
+    ?.slice(18);
+  const entry = token && store.get("session:" + hash(token));
+  return entry && entry.expires > Date.now();
+};
+function notify() {
+  for (const res of clients)
+    if (res.writableLength > 1024 * 1024) res.destroy();
+    else res.write("data: update\n\n");
+}
+async function input(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 200000) throw Error("Request too large");
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString() || "{}");
+}
+function limit(key, max = 10) {
+  const now = Date.now();
+  let row = attempts.get(key);
+  if (!row || row.until < now) {
+    row = { count: 0, until: now + 60000 };
+    attempts.set(key, row);
+  }
+  return ++row.count <= max;
+}
+function dispatch(task) {
+  const runner = runners.get(task.runner);
+  if (runner) send(runner.socket, { type: "task", task });
+}
+const server = createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url || "/", origin);
+    if (
+      req.headers.host !== origin.host ||
+      (req.headers.origin && req.headers.origin !== origin.origin)
+    )
+      return json(res, 403, { error: "Origin denied" });
+    if (url.pathname === "/api/login" && req.method === "POST") {
+      if (!limit("login:" + req.socket.remoteAddress))
+        return json(res, 429, { error: "Try again in one minute" });
+      const { password } = await input(req),
+        saved = store.get("password");
+      if (
+        typeof password !== "string" ||
+        password.length > 1000 ||
+        !timingSafeEqual(
+          scryptSync(password, saved.salt, 32),
+          Buffer.from(saved.digest, "hex"),
+        )
+      )
+        return json(res, 401, { error: "Invalid password" });
+      const token = randomBytes(32).toString("base64url");
+      store.set("session:" + hash(token), {
+        expires: Date.now() + 365 * 86400000,
+      });
+      res.setHeader(
+        "Set-Cookie",
+        `workspace_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000${origin.protocol === "https:" ? "; Secure" : ""}`,
+      );
+      return json(res, 200, { ok: true });
+    }
+    if (url.pathname.startsWith("/api/") && !session(req))
+      return json(res, 401, { error: "Sign in to your workspace" });
+    if (url.pathname === "/api/state")
+      return json(res, 200, {
+        runners: [...(store.get("runners") || [])].map((r) => ({
+          ...r,
+          online: runners.has(r.id),
+        })),
+        tasks: store.tasks(),
+      });
+    if (url.pathname === "/api/pair" && req.method === "POST") {
+      if (!limit("pair:" + req.socket.remoteAddress))
+        return json(res, 429, { error: "Try again in one minute" });
+      const { code } = await input(req),
+        entry = pending.get(String(code).trim().toUpperCase());
+      if (
+        !entry ||
+        entry.until < Date.now() ||
+        entry.socket.readyState !== WebSocket.OPEN
+      )
+        return json(res, 400, { error: "Code expired or not found" });
+      pending.delete(code.trim().toUpperCase());
+      const token = randomBytes(32).toString("base64url");
+      store.set("runner:" + entry.id, { hash: hash(token) });
+      accept(entry, token);
+      return json(res, 200, { ok: true });
+    }
+    if (url.pathname === "/api/runner/revoke" && req.method === "POST") {
+      const { id } = await input(req);
+      store.set("runner:" + id, null);
+      const entry = runners.get(id);
+      if (entry) {
+        entry.socket.paired = false;
+        entry.socket.close();
+      }
+      runners.delete(id);
+      notify();
+      return json(res, 200, { ok: true });
+    }
+    if (url.pathname === "/api/tasks" && req.method === "POST") {
+      const data = await input(req);
+      if (
+        !/^[0-9a-f-]{36}$/i.test(data.id) ||
+        typeof data.prompt !== "string" ||
+        !data.prompt.trim() ||
+        data.prompt.length > 100000 ||
+        !["read-only", "workspace-write"].includes(data.mode)
+      )
+        return json(res, 400, { error: "Invalid task" });
+      const runner = runners.get(data.runner);
+      if (!runner || !runner.providers.some((p) => p.id === data.provider))
+        return json(res, 409, { error: "Selected provider is not connected" });
+      const old = store.task(data.id);
+      if (old) {
+        if (
+          old.prompt !== data.prompt ||
+          old.provider !== data.provider ||
+          old.runner !== data.runner
+        )
+          return json(res, 409, {
+            error: "Task ID already belongs to another request",
+          });
+        return json(res, 200, old);
+      }
+      if (data.previous) {
+        const previous = store.task(data.previous);
+        if (
+          !previous ||
+          previous.runner !== data.runner ||
+          previous.mode !== data.mode ||
+          !["completed", "failed", "cancelled"].includes(previous.status)
+        )
+          return json(res, 409, {
+            error:
+              "Wait for the current run to stop; continuation keeps its runner and permission mode",
+          });
+      }
+      const task = {
+        id: data.id,
+        prompt: data.prompt,
+        provider: data.provider,
+        runner: data.runner,
+        mode: data.mode,
+        model: typeof data.model === "string" ? data.model.slice(0, 100) : "",
+        previous: data.previous || null,
+      };
+      try {
+        store.add(task);
+      } catch (error) {
+        return json(res, 409, { error: error.message });
+      }
+      dispatch(task);
+      notify();
+      return json(res, 202, store.task(task.id));
+    }
+    if (url.pathname === "/api/task") {
+      const task = store.task(url.searchParams.get("id")),
+        history = [];
+      let current = task;
+      const seen = new Set();
+      while (current && !seen.has(current.id) && history.length < 200) {
+        seen.add(current.id);
+        history.unshift({
+          task: current,
+          events: store.taskEvents(current.id),
+        });
+        current = current.previous ? store.task(current.previous) : null;
+      }
+      return json(res, 200, {
+        task,
+        events: task ? store.taskEvents(task.id) : [],
+        history,
+      });
+    }
+    if (url.pathname === "/api/stop" && req.method === "POST") {
+      const { id } = await input(req),
+        task = store.task(id);
+      if (task) send(runners.get(task.runner)?.socket, { type: "stop", id });
+      return json(res, 200, { ok: true });
+    }
+    if (url.pathname === "/api/events") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache, no-transform",
+        "X-Accel-Buffering": "no",
+      });
+      res.write("data: update\n\n");
+      clients.add(res);
+      const timer = setInterval(() => res.write(": ping\n\n"), 15000);
+      req.on("close", () => {
+        clients.delete(res);
+        clearInterval(timer);
+      });
+      return;
+    }
+    const assets = {
+      "/": "index.html",
+      "/app.js": "app.js",
+      "/style.css": "style.css",
+    };
+    const name = assets[url.pathname];
+    if (!name) return json(res, 404, { error: "Not found" });
+    res.writeHead(200, {
+      "Content-Type": name.endsWith(".css")
+        ? "text/css"
+        : name.endsWith(".js")
+          ? "text/javascript"
+          : "text/html",
+      "Cache-Control": "no-cache",
+      "Content-Security-Policy":
+        "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'",
+      "X-Content-Type-Options": "nosniff",
+    });
+    res.end(await readFile(join(root, "public", name)));
+  } catch {
+    if (!res.headersSent) json(res, 400, { error: "Request failed" });
+    else res.destroy();
+  }
+});
+function accept(entry, token) {
+  const old = runners.get(entry.id);
+  if (old && old.socket !== entry.socket) old.socket.close();
+  entry.socket.runner = entry;
+  entry.socket.paired = true;
+  runners.set(entry.id, entry);
+  const known = (store.get("runners") || []).filter((r) => r.id !== entry.id);
+  known.push({ id: entry.id, name: entry.name, providers: entry.providers });
+  store.set("runners", known);
+  const after = store.get("after:" + entry.id) || 0;
+  send(entry.socket, { type: "paired", ...(token ? { token } : {}), after });
+  for (const task of store.tasks())
+    if (task.runner === entry.id && ["queued", "running"].includes(task.status))
+      dispatch(task);
+  notify();
+}
+const wss = new WebSocketServer({
+  noServer: true,
+  maxPayload: 2 * 1024 * 1024,
+});
+server.on("upgrade", (req, socket, head) => {
+  if (
+    req.url !== "/runner" ||
+    req.headers.origin ||
+    req.headers.host !== origin.host
+  ) {
+    socket.destroy();
+    return;
+  }
+  wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
+});
+wss.on("connection", (socket, req) => {
+  const timeout = setTimeout(() => {
+    if (!socket.paired) socket.close();
+  }, 300000);
+  socket.on("error", () => {});
+  socket.on("message", (raw) => {
+    try {
+      const message = JSON.parse(raw.toString());
+      if (message.type === "hello" && !socket.runner) {
+        if (
+          !limit("runner:" + req.socket.remoteAddress, 20) ||
+          pending.size >= 100
+        )
+          return socket.close();
+        if (
+          !/^[0-9a-f-]{36}$/i.test(message.id) ||
+          typeof message.name !== "string" ||
+          !Array.isArray(message.providers)
+        )
+          return socket.close();
+        const entry = {
+          id: message.id,
+          name: message.name.slice(0, 80),
+          providers: message.providers
+            .filter((p) => ["codex", "claude", "antigravity"].includes(p.id))
+            .slice(0, 3),
+          socket,
+        };
+        const saved = store.get("runner:" + entry.id);
+        if (
+          saved &&
+          typeof message.token === "string" &&
+          hash(message.token) === saved.hash
+        ) {
+          accept(entry);
+          return;
+        }
+        const code = randomBytes(6).toString("hex").toUpperCase();
+        pending.set(code, { ...entry, until: Date.now() + 300000 });
+        send(socket, { type: "pair", code });
+        return;
+      }
+      if (!socket.paired) return;
+      const runner = socket.runner;
+      if (message.type === "events" && Array.isArray(message.rows)) {
+        let after = store.get("after:" + runner.id) || 0;
+        for (const row of message.rows.slice(0, 1000)) {
+          const task = store.task(row.taskId);
+          if (
+            !task ||
+            task.runner !== runner.id ||
+            !Number.isSafeInteger(row.seq) ||
+            row.seq <= 0
+          )
+            continue;
+          store.receive(runner.id, row);
+          after = Math.max(after, row.seq);
+        }
+        store.set("after:" + runner.id, after);
+        send(socket, { type: "ack", seq: after });
+        if (message.rows.length) notify();
+      }
+      if (message.type === "receipt") {
+        const task = store.task(message.id);
+        if (task?.runner === runner.id) {
+          store.status(task.id, message.status, message.nativeId);
+          notify();
+        }
+      }
+      if (message.type === "rejected") {
+        const task = store.task(message.id);
+        if (task?.runner === runner.id) {
+          store.status(task.id, "failed");
+          store.event(task.id, { type: "error", text: message.reason });
+          notify();
+        }
+      }
+    } catch {
+      /* Reject malformed messages without returning native/private data. */
+    }
+  });
+  socket.on("close", () => {
+    clearTimeout(timeout);
+    for (const [code, row] of pending)
+      if (row.socket === socket) pending.delete(code);
+    if (socket.runner && runners.get(socket.runner.id)?.socket === socket) {
+      runners.delete(socket.runner.id);
+      notify();
+    }
+  });
+});
+const recovery = setInterval(() => {
+  for (const task of store.tasks())
+    if (task.status === "queued") dispatch(task);
+}, 10000);
+server.listen(port, host, () =>
+  console.log(`Agent Workspace: ${origin.origin}`),
+);
+for (const signal of ["SIGINT", "SIGTERM"])
+  process.on(signal, () => {
+    clearInterval(recovery);
+    for (const client of wss.clients) client.close();
+    for (const res of clients) res.end();
+    server.close(() => {
+      store.close();
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 3000).unref();
+  });

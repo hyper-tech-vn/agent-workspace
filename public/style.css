@@ -1,0 +1,484 @@
+* {
+  box-sizing: border-box;
+}
+:root {
+  font-family:
+    Inter,
+    ui-sans-serif,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+  color: #ececee;
+  background: #17181a;
+  --accent: #e4e4e7;
+  --accent-ink: #17181a;
+  --line: #ffffff12;
+  --muted: #92949c;
+  --panel: #202125;
+}
+:root[data-theme="claude"] {
+  --accent: #d7a48b;
+  --accent-ink: #241d18;
+}
+:root[data-theme="codex"] {
+  --accent: #a8c9b0;
+  --accent-ink: #19221c;
+}
+:root[data-theme="antigravity"] {
+  --accent: #b1bffc;
+  --accent-ink: #19203c;
+}
+body {
+  margin: 0;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+button {
+  cursor: pointer;
+  color: inherit;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  padding: 10px 12px;
+  transition:
+    background 0.16s,
+    transform 0.16s;
+}
+button:hover {
+  background: #ffffff09;
+}
+button:active {
+  transform: scale(0.98);
+}
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+input,
+select,
+textarea {
+  color: inherit;
+  background: #25262b;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 10px;
+  outline: none;
+}
+input:focus,
+textarea:focus,
+select:focus {
+  border-color: #ffffff50;
+}
+#app {
+  display: flex;
+  height: 100dvh;
+  overflow: hidden;
+}
+.sidebar {
+  width: 270px;
+  flex-shrink: 0;
+  background: #121315;
+  padding: 20px 14px;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--line);
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.sidebar header {
+  padding: 0 8px 24px;
+  font-size: 14px;
+}
+.new {
+  border-color: var(--line);
+  text-align: left;
+  margin-bottom: 27px;
+}
+.section-label {
+  font-size: 10px;
+  letter-spacing: 1.4px;
+  color: var(--muted);
+  padding: 0 10px 14px;
+}
+.chat {
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 2px 0;
+}
+.chat span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  width: 100%;
+  font-size: 13px;
+}
+.chat small {
+  font-size: 11px;
+  color: var(--muted);
+}
+.chat.selected {
+  background: #ffffff0c;
+}
+.sidebar footer {
+  margin-top: auto;
+  padding: 20px 5px 0;
+}
+.sidebar footer button {
+  width: 100%;
+  text-align: left;
+}
+.sidebar footer p {
+  font-size: 12px;
+  color: var(--muted);
+}
+.sidebar footer select {
+  width: 100%;
+  font-size: 12px;
+}
+main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.topbar {
+  min-height: 66px;
+  border-bottom: 1px solid var(--line);
+  padding: 0 28px;
+}
+.topbar strong {
+  font-size: 13px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.connection {
+  margin-left: auto;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--muted);
+}
+.connection.live:before {
+  content: "●";
+  color: #76b78a;
+  margin-right: 6px;
+}
+.messages {
+  flex: 1;
+  overflow: auto;
+  padding: 32px max(24px, calc((100% - 790px) / 2));
+  overscroll-behavior: contain;
+}
+.welcome {
+  min-height: 65%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+}
+.mark {
+  font-size: 36px;
+  color: var(--accent);
+  margin: 16px;
+}
+h1 {
+  font-size: 28px;
+  font-weight: 550;
+  letter-spacing: -0.8px;
+}
+.welcome p {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.7;
+  max-width: 400px;
+}
+.cards {
+  display: flex;
+  gap: 10px;
+  margin-top: 24px;
+}
+.cards button {
+  font-size: 12px;
+  border: 1px solid var(--line);
+  padding: 15px;
+}
+.composer {
+  margin: 8px max(24px, calc((100% - 790px) / 2)) 20px;
+  background: var(--panel);
+  border: 1px solid #ffffff16;
+  border-radius: 18px;
+  padding: 14px;
+  box-shadow: 0 10px 30px #0001;
+}
+.composer textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 65px;
+  max-height: 180px;
+  border: 0;
+  background: transparent;
+  line-height: 1.6;
+  padding: 4px;
+}
+.composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.composer select {
+  font-size: 11px;
+  padding: 7px;
+  border: none;
+  background: transparent;
+  max-width: 25%;
+  text-overflow: ellipsis;
+}
+.primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.primary:hover {
+  background: var(--accent);
+  filter: brightness(0.93);
+}
+.send {
+  margin-left: auto;
+  font-size: 22px;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 50%;
+}
+.muted {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+.composer > .muted {
+  display: block;
+  margin-top: 10px;
+}
+.notice {
+  background: #b8913015;
+  color: #d3bd8a;
+  padding: 10px 24px;
+  font-size: 12px;
+}
+.user-message {
+  white-space: pre-wrap;
+  background: #ffffff07;
+  padding: 16px 20px;
+  border-radius: 16px;
+  margin: 0 0 28px 12%;
+  line-height: 1.7;
+  font-size: 14px;
+}
+.agent-message {
+  line-height: 1.8;
+  font-size: 14px;
+  margin-bottom: 24px;
+}
+.agent-message small {
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+}
+.answer {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-top: 10px;
+}
+.copy {
+  font-size: 11px;
+  color: var(--muted);
+  padding-left: 0;
+}
+.task-status {
+  color: var(--muted);
+  font-size: 12px;
+}
+details {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 15px;
+}
+summary {
+  cursor: pointer;
+}
+.error {
+  color: #e6a2a2;
+  font-size: 12px;
+}
+.login {
+  max-width: 440px;
+  margin: auto;
+  padding: 35px;
+  text-align: center;
+}
+.login input,
+.login button {
+  display: block;
+  width: 100%;
+  margin-top: 16px;
+}
+.login p {
+  color: var(--muted);
+  line-height: 1.7;
+  font-size: 14px;
+}
+dialog {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: inherit;
+  border-radius: 18px;
+  max-width: min(540px, 92vw);
+  padding: 28px;
+}
+dialog::backdrop {
+  background: #0009;
+  backdrop-filter: blur(5px);
+}
+dialog p {
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+dialog pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #0003;
+  padding: 12px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+dialog input {
+  width: 100%;
+  margin: 8px 0 18px;
+}
+.mobile-only {
+  display: none;
+}
+@media (max-width: 700px) {
+  .mobile-only {
+    display: block;
+  }
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 5;
+    transform: translateX(-100%);
+    transition: transform 0.2s;
+    width: 85%;
+    max-width: 310px;
+    box-shadow: 20px 0 80px #0005;
+  }
+  .nav-open .sidebar {
+    transform: translateX(0);
+  }
+  .sidebar header {
+    justify-content: space-between;
+  }
+  .topbar {
+    padding: 0 12px;
+    min-height: 58px;
+  }
+  .topbar strong {
+    font-size: 12px;
+  }
+  .connection {
+    font-size: 10px;
+  }
+  .messages {
+    padding: 22px 16px;
+  }
+  .welcome h1 {
+    font-size: 24px;
+  }
+  .cards {
+    flex-direction: column;
+    width: 100%;
+    max-width: 280px;
+    margin-top: 15px;
+    gap: 6px;
+  }
+  .cards button {
+    padding: 13px;
+  }
+  .composer {
+    margin: 8px 10px max(10px, env(safe-area-inset-bottom));
+    padding: 12px;
+    border-radius: 16px;
+  }
+  .composer textarea {
+    font-size: 16px;
+    min-height: 60px;
+  }
+  .composer select {
+    font-size: 12px;
+    min-height: 44px;
+    max-width: 27%;
+    padding: 3px;
+  }
+  .send {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .composer > .muted {
+    font-size: 10px;
+  }
+  .sidebar button {
+    min-height: 44px;
+  }
+  h1 {
+    font-size: 24px;
+  }
+  input {
+    font-size: 16px;
+  }
+  .user-message {
+    margin-left: 8%;
+    font-size: 14px;
+  }
+  .notice {
+    padding: 10px 16px;
+  }
+  .login {
+    padding: 24px;
+  }
+  .login .mark {
+    margin-bottom: 28px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+@media (max-width: 700px) {
+  .sidebar {
+    visibility: hidden;
+    pointer-events: none;
+    transition:
+      transform 0.2s,
+      visibility 0.2s;
+  }
+  .nav-open .sidebar {
+    visibility: visible;
+    pointer-events: auto;
+  }
+}

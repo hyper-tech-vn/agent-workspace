@@ -1,0 +1,60 @@
+# Agent Workspace
+
+A self-hosted web workspace for native coding agents. Run Codex, Claude Code and Antigravity from one neutral interface, using the accounts and configuration on your own machine.
+
+**Early preview.** The current adapters use native CLI print/JSON protocols. They do not yet provide interactive tool approval, image attachments, browser streaming, or automatic deployment. Keep the preview on loopback until those capabilities and your deployment controls are reviewed. Existing native sessions are not imported or enumerated; chats created here retain their native session ID and can be resumed.
+
+## Start locally
+
+Requires Node.js 22.13+ and at least one CLI (`codex`, `claude`, or `agy`) available in PATH and signed in normally.
+
+```sh
+npm ci
+npm start
+```
+
+Open `http://127.0.0.1:4400`. On first start, the hub prints a generated workspace password once. Save it locally; its salted hash and browser sessions persist in `.state/hub/`. For unattended initial setup, provide `WORKSPACE_PASSWORD` through your secret manager. Changing that variable after initialization does not rotate the stored password.
+
+In another terminal, run the runner with the project you want to work in:
+
+```sh
+npm run runner -- --hub http://127.0.0.1:4400 --workspace /path/to/project
+```
+
+Click **Connect a runner**, then paste the five-minute code printed in that terminal. The code is single-use and requires an authenticated workspace session. This connects the runner; it does not upload provider tokens, keychains, SSH credentials or CLI configuration. Later runner restarts reconnect using a private connection token saved locally.
+
+Choose a runner, provider and permission mode, then send a task. Different conversations can run concurrently. Close and reopen the page to return to your last chat. A network interruption refreshes state without starting a new task. A runner process restart marks unfinished tasks uncertain and never automatically reruns them.
+
+## Native authentication
+
+Use the provider's normal login on the runner machine:
+
+```sh
+codex login
+claude auth login
+agy login
+```
+
+No browser extension is required. A CLI reporting an account does not guarantee its session can refresh; the first actual task is the authentication check. Subscription availability and supported models depend on your own provider account. Codex defaults to Sol; other providers keep their native configured model.
+
+## Permissions and themes
+
+Read / plan is the default. Edit workspace uses the native provider's edit mode. Tool calls requiring approval may be rejected because this preview does not yet bridge interactive approval requests. There is no automatic permission bypass. Provider permissions are not equivalent OS sandboxes; use a separate account/container for untrusted code.
+
+A conversation keeps its runner and permission mode, but you can switch providers after the current run stops. The workspace transfers the task goal and visible context; returning to a provider resumes its own native session and adds the intervening work. A provider switch does not migrate hidden reasoning or grant new permissions. Neutral is the default appearance; optional Codex, Claude and Antigravity accents change colors only.
+
+## Remote deployment
+
+The runner connects outbound, so it can stay on a Mac while the hub is hosted elsewhere. Remote connections require HTTPS/WSS. Configure `WORKSPACE_HOST`, `WORKSPACE_PORT`, `WORKSPACE_ORIGIN` and `WORKSPACE_STATE`, terminate TLS at your own reverse proxy, persist the hub database, and run it as a dedicated unprivileged user. Do not expose the development server directly. The prototype is single-owner; organization SSO and multi-user tenancy are not implemented.
+
+Provider credentials remain on the runner, but prompts and projected responses are stored privately on both hub and runner. Treat both state directories and backups as private. Stop the runner before removing its state. Revocation API: authenticated `POST /api/runner/revoke` with its runner ID. A revoked runner needs a new approved pairing code.
+
+## Development
+
+```sh
+npm test
+```
+
+See [provider handoff architecture](docs/provider-handoff.md) and [runtime architecture](docs/architecture.md). This repository contains only generic source and no company deployment, private skills, account material or previous private Git history.
+
+MIT licensed. Native CLIs remain governed by their respective provider terms.
