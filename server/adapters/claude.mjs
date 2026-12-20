@@ -1,3 +1,4 @@
+import { preapprovedTaskTool } from "./trusted-tools.mjs";
 import {
   claudeContext,
   claudeRateLimit,
@@ -43,6 +44,7 @@ export async function claudeTurn(task, cwd, { emit, approval, signal, mcp }) {
           "WebFetch",
           "AskUserQuestion",
           "mcp__brain__task_context",
+          "mcp__brain__attachment_read",
           "mcp__brain__git_status",
           "mcp__brain__checkpoint_save",
           "mcp__brain__publish_artifact",
@@ -53,6 +55,11 @@ export async function claudeTurn(task, cwd, { emit, approval, signal, mcp }) {
           message:
             "This turn is read-only; start an edit turn to change files or execute tools",
         };
+      if (
+        name.startsWith("mcp__brain__") &&
+        preapprovedTaskTool(name.slice("mcp__brain__".length), task)
+      )
+        return { behavior: "allow", updatedInput: input };
       const decision = await approval.ask({
         kind: name === "AskUserQuestion" ? "question" : "native",
         provider: "claude",

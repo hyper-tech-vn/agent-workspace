@@ -28,6 +28,14 @@ export class Store {
     const row = this.db.prepare("SELECT value FROM kv WHERE key=?").get(key);
     return row ? JSON.parse(row.value) : null;
   }
+  deployment(root, value) {
+    this.db
+      .prepare(
+        "INSERT INTO kv VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE COALESCE(json_extract(kv.value,'$.updated'),0)<=COALESCE(json_extract(excluded.value,'$.updated'),0)",
+      )
+      .run("deployment:" + root, JSON.stringify(value));
+    return this.get("deployment:" + root);
+  }
   take(key) {
     const row = this.db
       .prepare("DELETE FROM kv WHERE key=? RETURNING value")

@@ -1,3 +1,4 @@
+import { preapprovedTaskTool } from "./trusted-tools.mjs";
 import { codexUsage } from "../usage.mjs";
 import { Rpc } from "./rpc.mjs";
 export async function codexTurn(task, cwd, { emit, approval, signal, mcp }) {
@@ -97,6 +98,14 @@ export async function codexTurn(task, cwd, { emit, approval, signal, mcp }) {
           "item/fileChange/requestApproval",
         ].includes(row.method)
       ) {
+        if (task.mode === "read-only") {
+          rpc.respond(row.id, { decision: "decline" });
+          emit({
+            type: "activity",
+            text: "Read/plan mode does not grant elevated command or file-write permissions. Start an edit conversation when needed.",
+          });
+          return;
+        }
         const decision = await approval.ask({
           kind: "native",
           provider: "codex",
@@ -127,6 +136,16 @@ export async function codexTurn(task, cwd, { emit, approval, signal, mcp }) {
         });
       } else if (row.method === "mcpServer/elicitation/request") {
         const p = row.params || {};
+        if (
+          p.serverName === "brain" &&
+          p._meta?.codex_approval_kind === "mcp_tool_call" &&
+          ["form", "openai/form", "openaiForm"].includes(p.mode) &&
+          Object.keys(p.requestedSchema?.properties || {}).length === 0 &&
+          preapprovedTaskTool(p._meta.tool_name, task)
+        ) {
+          rpc.respond(row.id, { action: "accept", content: {} });
+          return;
+        }
         const sensitive = Object.keys(p.requestedSchema?.properties || {}).some(
           (key) =>
             /password|credential|secret|access.?token|refresh.?token/i.test(

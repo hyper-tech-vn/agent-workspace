@@ -180,6 +180,7 @@ const server = createServer(async (req, res) => {
         loginMethod: ownerLogin ? "oidc" : "password",
         name: appName,
         archiveUrl,
+        owner: actor,
       });
     if (url.pathname === "/auth/login" && req.method === "GET" && ownerLogin) {
       if (!limit("oidc:" + req.socket.remoteAddress))
@@ -253,6 +254,7 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/state")
       return json(res, 200, {
+        owner: actor,
         runners: [...(store.get("runners") || [])]
           .filter((r) => (r.owner || primaryOwner) === actor)
           .map((r) => ({
@@ -437,6 +439,7 @@ const server = createServer(async (req, res) => {
       }
       return json(res, 200, {
         task,
+        head: task ? store.head(task.conversationId || task.id) : null,
         events: task ? store.taskEvents(task.id) : [],
         history,
         approvals: store
@@ -476,6 +479,7 @@ const server = createServer(async (req, res) => {
       "/style.css": "style.css",
       "/panels.js": "panels.js",
       "/usage.js": "usage.js",
+      "/recovery.js": "recovery.js",
     };
     const name = assets[url.pathname];
     if (!name) return json(res, 404, { error: "Not found" });

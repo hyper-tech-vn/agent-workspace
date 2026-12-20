@@ -256,6 +256,41 @@ async function execute(task) {
   send({ type: "receipt", id: task.id, status: store.task(task.id).status });
   pump();
 }
+async function pollDeployments() {
+  for (const row of store.entries("deployment")) {
+    const prior = row.value;
+    if (
+      ![
+        "queued",
+        "queued-or-uncertain",
+        "validating",
+        "building",
+        "deploying",
+        "waiting-approval",
+      ].includes(prior.status)
+    )
+      continue;
+    const task = store.task(prior.taskId),
+      profile = config.projects?.find((p) => p.id === task?.project);
+    if (!profile?.deployCommand?.length) continue;
+    try {
+      const { stdout } = await exec(
+        profile.deployCommand[0],
+        [...profile.deployCommand.slice(1), "status", prior.taskId],
+        { timeout: 10000, maxBuffer: 32000 },
+      );
+      const value = JSON.parse(stdout);
+      const current = store.deployment(task.conversationId, {
+        ...value,
+        updated: value.updated || Date.now(),
+      });
+      if (JSON.stringify(prior) !== JSON.stringify(current))
+        store.event(task.id, { type: "deploy-receipt", deployment: current });
+    } catch {
+      /* Keep the last receipt with its timestamp; no release action is retried. */
+    }
+  }
+}
 async function recover() {
   if (checking) return;
   checking = true;
@@ -281,6 +316,7 @@ async function recover() {
           "Worker no longer exists. Continue from checkpoint to reconcile; no operation was replayed.",
       });
     }
+    await pollDeployments();
     pump();
   } finally {
     checking = false;

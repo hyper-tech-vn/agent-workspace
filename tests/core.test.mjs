@@ -114,3 +114,17 @@ test("long tasks expose their latest result while retaining cursor-readable earl
     store.close();
   }
 });
+
+test("an older deployment receipt cannot overwrite a newer observed phase", () => {
+  const store = new Store(":memory:");
+  try {
+    store.deployment("root", { status: "building", updated: 100 });
+    store.deployment("root", { status: "rollout-healthy", updated: 200 });
+    assert.equal(
+      store.deployment("root", { status: "queued", updated: 50 }).status,
+      "rollout-healthy",
+    );
+  } finally {
+    store.close();
+  }
+});

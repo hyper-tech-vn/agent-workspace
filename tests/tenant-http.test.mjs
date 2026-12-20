@@ -99,6 +99,21 @@ test("HTTP ownership isolates task history, checkpoints, approvals, files and ru
     assert.ok(!(await otherFiles.text()).includes("PRIVATE_FILE"));
     assert.deepEqual((await (await api("owner-b", "state")).json()).tasks, []);
     const own = await (await api("owner-a", "task?id=" + id)).json();
+    assert.equal(own.head, id);
+    const next = randomUUID();
+    store.add({
+      id: next,
+      previous: id,
+      owner: "owner-a",
+      runner: "runner-a",
+      provider: "codex",
+      prompt: "Next",
+      mode: "read-only",
+    });
+    assert.equal(
+      (await (await api("owner-a", "task?id=" + id)).json()).head,
+      next,
+    );
     assert.equal(own.task.prompt, "PRIVATE_TASK");
     assert.equal(own.checkpoint.summary, "PRIVATE_CHECKPOINT");
     const download = await api("owner-a", "files/" + fileId + "?download=1");

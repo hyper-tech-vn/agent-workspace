@@ -1,3 +1,4 @@
+import { preapprovedTaskTool } from "./trusted-tools.mjs";
 import { Rpc } from "./rpc.mjs";
 import { readFile } from "node:fs/promises";
 export async function antigravityTurn(
@@ -51,6 +52,18 @@ export async function antigravityTurn(
         deny = p.options.find(
           (o) => o.kind === "reject_once" || o.kind === "reject_always",
         );
+      const scope = p.toolCall?.rawInput;
+      if (
+        option &&
+        p.toolCall?.name === "call_mcp_tool" &&
+        scope?.ServerName === "brain" &&
+        preapprovedTaskTool(scope.ToolName, task)
+      ) {
+        rpc.respond(row.id, {
+          outcome: { outcome: "selected", optionId: option.optionId },
+        });
+        return;
+      }
       const decision = await approval.ask({
         kind: "native",
         provider: "antigravity",

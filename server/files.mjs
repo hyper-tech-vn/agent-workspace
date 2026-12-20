@@ -3,6 +3,7 @@ import {
   readFile,
   writeFile,
   link,
+  rename,
   unlink,
   open,
   realpath,
@@ -162,4 +163,68 @@ export async function artifactBytes(cwd, path) {
   } finally {
     await handle.close();
   }
+}
+
+export function attachmentReference(meta, taskId) {
+  if (!/^[0-9a-f-]{36}$/.test(meta.id) || typeof meta.mime !== "string")
+    throw Error("Invalid assigned attachment reference");
+  const suffix =
+    {
+      "image/png": ".png",
+      "image/jpeg": ".jpg",
+      "image/webp": ".webp",
+      "image/gif": ".gif",
+    }[meta.mime] || ".bin";
+  return {
+    id: meta.id,
+    name: meta.name,
+    mime: meta.mime,
+    size: meta.size,
+    sha256: meta.sha256,
+    taskId,
+    path: join(".brain", "uploads", meta.id + suffix),
+  };
+}
+export async function inputFile(store, assignedTask, meta, cwd) {
+  const identity = store.get("identity"),
+    binding = store.get("binding"),
+    token = binding && store.get("hub:" + binding.hub)?.token;
+  if (!token) throw Error("Runner is not paired");
+  const reference = attachmentReference(meta, assignedTask.id),
+    url = new URL("/runner/file", binding.hub);
+  url.searchParams.set("task", assignedTask.id);
+  url.searchParams.set("id", meta.id);
+  const response = await fetch(url, {
+    headers: { Authorization: "Bearer " + token, "X-Runner-ID": identity.id },
+    signal: AbortSignal.timeout(900000),
+  });
+  if (!response.ok) throw Error("Assigned attachment is unavailable");
+  const chunks = [];
+  let size = 0;
+  for await (const part of response.body) {
+    size += part.length;
+    if (size > MAX_FILE) throw Error("Attachment exceeds size limit");
+    chunks.push(part);
+  }
+  const data = Buffer.concat(chunks);
+  if (createHash("sha256").update(data).digest("hex") !== meta.sha256)
+    throw Error("Attachment integrity check failed");
+  const base = await realpath(cwd),
+    scratch = join(base, ".brain");
+  await mkdir(scratch, { recursive: true, mode: 0o700 });
+  if ((await realpath(scratch)) !== scratch)
+    throw Error("Private input storage cannot be aliased");
+  const folder = join(scratch, "uploads");
+  await mkdir(folder, { recursive: true, mode: 0o700 });
+  if ((await realpath(folder)) !== folder)
+    throw Error("Private input storage cannot be aliased");
+  const target = join(base, reference.path),
+    tmp = join(folder, meta.id + "." + randomUUID() + ".tmp");
+  try {
+    await writeFile(tmp, data, { mode: 0o600, flag: "wx" });
+    await rename(tmp, target);
+  } finally {
+    await unlink(tmp).catch(() => {});
+  }
+  return { path: target, data };
 }
