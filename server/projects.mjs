@@ -68,7 +68,7 @@ export class Projects {
   async initialize(id) {
     const p = this.project(id);
     if (p.kind === "folder") {
-      if (await git(p.path, ["rev-parse", "--show-toplevel"]).catch(() => ""))
+      if (await git(p.path, ["rev-parse", "--git-dir"]).catch(() => ""))
         throw Error(
           "Folder now belongs to Git. Reconnect its repository root before continuing; existing files were preserved.",
         );

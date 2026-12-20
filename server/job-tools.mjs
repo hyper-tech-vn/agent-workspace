@@ -370,6 +370,48 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       default:
         throw Error("Unsupported tool");
     }
+    if (
+      [
+        "repository_catalog",
+        "repository_context",
+        "repository_read",
+        "repository_workspace",
+      ].includes(request.params.name)
+    ) {
+      emit({
+        type: "tool-result",
+        tool: request.params.name,
+        project: a.project || null,
+        revision: result.revision || null,
+        ...(result.repositories
+          ? {
+              repositories: result.repositories.map((p) => ({
+                id: p.id,
+                revision: p.revision,
+                status: p.status,
+              })),
+            }
+          : {}),
+        ...(Array.isArray(result.documents)
+          ? {
+              documents: result.documents.map((d) => ({
+                path: d.path,
+                hash: d.hash || null,
+                truncated: d.truncated === true,
+                unavailable: d.unavailable === true,
+              })),
+            }
+          : {}),
+        ...(a.path ? { path: a.path, size: result.size || null } : {}),
+      });
+      emit({
+        type: "activity",
+        text:
+          request.params.name +
+          (a.project ? ": " + a.project : "") +
+          " completed",
+      });
+    }
     return { content: [{ type: "text", text: JSON.stringify(result) }] };
   } catch (e) {
     return { isError: true, content: [{ type: "text", text: e.message }] };

@@ -186,6 +186,60 @@ test("native GitHub discovery reports the actual account, paginates and never re
     await f.cleanup();
   }
 });
+
+test("folder collections deduplicate linked worktrees by actual Git common directory", async () => {
+  const f = await fixture();
+  try {
+    const linked = join(f.root, "allowed", "linked-feature");
+    await git(f.source, [
+      "worktree",
+      "add",
+      "-b",
+      "feature/already-working",
+      linked,
+    ]);
+    await writeFile(join(linked, "preserve.txt"), "Uncommitted linked feature");
+    const imported = await connectFolder(f.config, join(f.root, "allowed"));
+    assert.equal(imported.projects.length, 1);
+    assert.equal((await loadConnections(f.config)).length, 1);
+    const again = await connectFolder(
+      { ...f.config, projects: await loadConnections(f.config) },
+      linked,
+    );
+    assert.deepEqual(again.projects, [
+      { id: "demo", status: "existing-preserved" },
+    ]);
+    assert.equal(
+      await git(linked, ["branch", "--show-current"]),
+      "feature/already-working",
+    );
+    assert.match(await git(linked, ["status", "--porcelain"]), /preserve.txt/);
+    assert.equal(await git(f.source, ["branch", "--show-current"]), "main");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("bare repositories are never exposed as ordinary folders", async () => {
+  const f = await fixture();
+  try {
+    const bare = join(f.root, "allowed", "bare.git");
+    execFileSync("git", ["clone", "--bare", f.source, bare], {
+      stdio: "ignore",
+    });
+    await assert.rejects(
+      connectFolder(f.config, bare),
+      /Bare Git repositories/,
+    );
+    assert.deepEqual(await loadConnections(f.config), []);
+    assert.equal(
+      (await readFile(join(bare, "HEAD"), "utf8")).trim(),
+      "ref: refs/heads/main",
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
 test("connection jobs are durable, idempotent and never replay a runner-interrupted clone", async () => {
   const f = await fixture(),
     store = new Store(join(f.state, "runner.sqlite"));

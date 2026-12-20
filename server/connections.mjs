@@ -139,6 +139,14 @@ async function inspect(path, metadata = {}, allowFolder = false) {
   try {
     top = await realpath(await git(path, ["rev-parse", "--show-toplevel"]));
   } catch {
+    if (
+      (await git(path, ["rev-parse", "--is-bare-repository"]).catch(
+        () => "",
+      )) === "true"
+    )
+      throw Error(
+        "Bare Git repositories have no working files; choose an existing worktree instead",
+      );
     if (allowFolder && !(await lstat(join(path, ".git")).catch(() => null)))
       return { ...metadata, path, kind: "folder", empty: false };
     throw Error("Folder is not a Git repository");
@@ -179,6 +187,25 @@ function identity(path, existing) {
   return existing.some((p) => p.id === name)
     ? name + "-" + createHash("sha256").update(path).digest("hex").slice(0, 8)
     : name;
+}
+async function existingRepository(known, path, kind, cache) {
+  const direct = known.find((p) => p.path === path);
+  if (direct || kind === "folder") return direct;
+  async function common(cwd) {
+    if (!cache.has(cwd))
+      cache.set(
+        cwd,
+        await git(cwd, ["rev-parse", "--git-common-dir"])
+          .then((dir) => realpath(resolve(cwd, dir)))
+          .catch(() => null),
+      );
+    return cache.get(cwd);
+  }
+  const selected = await common(path);
+  if (!selected) return null;
+  for (const p of known)
+    if (p.kind !== "folder" && (await common(p.path)) === selected) return p;
+  return null;
 }
 export async function connectionStatus(config) {
   let account = null,
@@ -268,10 +295,16 @@ export async function connectFolder(config, path) {
     }
     if (!folders.length) folders.push(target);
     const added = [];
+    const commonDirectories = new Map();
     for (const folder of folders) {
       const selected = await permitted(config, folder);
       const p = await inspect(selected, {}, true);
-      const previous = known.find((p) => p.path === selected);
+      const previous = await existingRepository(
+        known,
+        selected,
+        p.kind,
+        commonDirectories,
+      );
       if (previous) {
         if (previous.kind === "folder" && p.kind !== "folder") {
           const index = existing.findIndex((row) => row.id === previous.id);
@@ -289,7 +322,8 @@ export async function connectFolder(config, path) {
           added.push({ id: previous.id, status: "connected-as-repository" });
           continue;
         }
-        added.push({ id: previous.id, status: "existing-preserved" });
+        if (!added.some((p) => p.id === previous.id))
+          added.push({ id: previous.id, status: "existing-preserved" });
         continue;
       }
       const id = identity(selected, known),

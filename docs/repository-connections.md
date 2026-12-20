@@ -5,7 +5,10 @@ Open **Workspace → Connect repositories** on a paired runner.
 - **Connect folder** uses an existing folder on that runner. A Git root imports
   that repository; a parent containing Git roots imports its immediate repositories.
   If neither applies, it connects the original plain folder. Nothing is uploaded
-  from the browser device, and existing changes, branches and remotes are preserved.
+  from the browser device, and existing changes, branches and remotes are preserved. Linked worktrees of the
+  same Git repository are recognized together instead of creating duplicate
+  projects. Bare Git repositories require a working checkout and are not
+  exposed as ordinary folders.
 - **GitHub** shows the account actually returned by native `gh api user`. Select
   your account or an accessible organization, list repositories, then connect
   selected repositories. **Select all** connects an organization in one request.
