@@ -2,7 +2,12 @@
 
 A self-hosted web workspace for native coding agents. Run Codex, Claude Code and Antigravity from one neutral interface, using the accounts and configuration on your own machine.
 
-**Early preview.** The current adapters use native CLI print/JSON protocols. They do not yet provide interactive tool approval, image attachments, browser streaming, or automatic deployment. Use loopback for development; remote deployments require the owner-only OIDC configuration below and their own reviewed release controls. Existing native sessions are not imported or enumerated; chats created here retain their native session ID and can be resumed.
+**Early preview.** Interactive adapters support native approvals, attachments,
+workspace browsing and durable task checkpoints. Browser control and deployment
+require an explicitly configured runner driver/profile. Keep loopback for local
+use; hosted hubs require your own OIDC configuration and release controls.
+Existing native sessions are not imported or enumerated; chats created here retain
+their native session ID and can be resumed.
 
 ## Start locally
 
@@ -23,7 +28,7 @@ npm run runner -- --hub http://127.0.0.1:4400 --workspace /path/to/project
 
 Click **Connect a runner**, then paste the five-minute code printed in that terminal. The code is single-use and requires an authenticated workspace session. This connects the runner; it does not upload provider tokens, keychains, SSH credentials or CLI configuration. Later runner restarts reconnect using a private connection token saved locally.
 
-Choose a runner, provider and permission mode, then send a task. Different conversations can run concurrently. Close and reopen the page to return to your last chat. A network interruption refreshes state without starting a new task. A runner process restart marks unfinished tasks uncertain and never automatically reruns them.
+Choose a runner, provider and permission mode, then send a task. Different conversations can run concurrently. Close and reopen the page to return to your last chat. A network interruption refreshes state without starting a new task. A runner restart reconnects to surviving detached workers. If a worker no longer exists, its unfinished task becomes uncertain and is never automatically replayed.
 
 ## Native authentication
 
@@ -37,9 +42,18 @@ agy login
 
 No browser extension is required. A CLI reporting an account does not guarantee its session can refresh; the first actual task is the authentication check. Subscription availability and supported models depend on your own provider account. Codex defaults to Sol; other providers keep their native configured model.
 
+## Account and capability sync
+
+The provider card shows the CLI account on the selected runner, separately from
+the web login. Accounts and skill/tool catalogs refresh automatically every minute
+and after reconnect, with a manual **Sync now** action. Shared skills are read again
+before every turn; native provider configuration stays local. Unsupported discovery
+is labelled unavailable, not zero. See [runner sync](docs/runner-sync.md) for shared
+skill roots, MCP configuration and provider limitations.
+
 ## Permissions and themes
 
-Read / plan is the default. Edit workspace uses the native provider's edit mode. Tool calls requiring approval may be rejected because this preview does not yet bridge interactive approval requests. There is no automatic permission bypass. Provider permissions are not equivalent OS sandboxes; use a separate account/container for untrusted code.
+Read / plan is the default. Edit workspace uses the native provider's edit mode. Interactive adapters relay supported native approval requests to the authenticated owner. Print-mode adapters cannot relay interactive approval. There is no automatic permission bypass. Provider permissions are not equivalent OS sandboxes; use a separate account/container for untrusted code.
 
 A conversation keeps its runner and permission mode, but you can switch providers after the current run stops. The workspace transfers the task goal and visible context; returning to a provider resumes its own native session and adds the intervening work. A provider switch does not migrate hidden reasoning or grant new permissions. Neutral is the default appearance; optional Codex, Claude and Antigravity accents change colors only.
 

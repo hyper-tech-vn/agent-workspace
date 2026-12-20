@@ -4,6 +4,7 @@ import {
   clearOutbox,
   recoveryControls,
 } from "./recovery.js";
+import { profileWidget } from "./profile.js";
 import { usageWidget } from "./usage.js";
 import {
   fileCard,
@@ -266,6 +267,11 @@ function render() {
         `${state.runners.filter((r) => r.online).length} runners online`,
       ),
       themePicker(),
+      el(
+        "small",
+        { class: "muted", "aria-label": "Web account" },
+        "Web account: " + (state.accountLabel || state.owner || "Local owner"),
+      ),
       button("Sign out", async () => {
         await post("logout", {});
         clearOutbox();
@@ -589,6 +595,10 @@ function render() {
   const metering = el("div");
   const updateMetering = () =>
     metering.replaceChildren(
+      profileWidget(post, {
+        runner: state.runners.find((r) => r.id === runner.value),
+        provider: provider.value,
+      }),
       usageWidget(post, {
         runner: runner.value,
         provider: provider.value,

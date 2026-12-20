@@ -15,6 +15,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Store } from "./store.mjs";
 import { providers } from "./providers.mjs";
+import { ProfileSync, closeProfileReaders } from "./provider-profile.mjs";
+import { sharedSkills } from "./shared-skills.mjs";
 import { acquireRunnerLock } from "./runner-lock.mjs";
 import { runnerAction } from "./runner-api.mjs";
 process.umask(0o077);
@@ -105,6 +107,61 @@ const available = Object.entries(providers)
     interactiveApproval: config.protocol !== "print",
     attachments: config.protocol !== "print",
   }));
+const profiles = new ProfileSync();
+let profileTimer;
+async function refreshBindings() {
+  const latest = JSON.parse(await readFile(configPath, "utf8"));
+  const roots = latest.sharedSkillRoots;
+  const servers = latest.sharedMcp;
+  if (
+    (roots !== undefined &&
+      (!Array.isArray(roots) ||
+        roots.length > 10 ||
+        roots.some((p) => typeof p !== "string"))) ||
+    (servers !== undefined &&
+      (!servers ||
+        Array.isArray(servers) ||
+        typeof servers !== "object" ||
+        Object.keys(servers).length > 40))
+  )
+    throw Error("Invalid local shared skill/tool configuration");
+  const changed =
+    JSON.stringify([config.sharedSkillRoots, config.sharedMcp]) !==
+    JSON.stringify([roots, servers]);
+  if (!changed) return;
+  const next = { ...config, sharedSkillRoots: roots, sharedMcp: servers };
+  const temporary = effectiveConfig + "." + randomUUID() + ".tmp";
+  await writeFile(temporary, JSON.stringify(next), { mode: 0o600 });
+  await rename(temporary, effectiveConfig);
+  config = next;
+}
+async function syncProfile() {
+  if (!socket?.paired || stopped) return;
+  await refreshBindings();
+  const snapshot = await profiles.refresh(
+    available.map((p) => p.id),
+    cwd,
+    config,
+  );
+  const shared = await sharedSkills(cwd, config.sharedSkillRoots);
+  for (const profile of Object.values(snapshot.providers)) {
+    const sharedItems = shared.items.map((skill) => ({
+      name: skill.name,
+      source: skill.source,
+      enabled: true,
+    }));
+    const names = new Set(sharedItems.map((s) => s.name));
+    profile.skills.items = [
+      ...sharedItems,
+      ...profile.skills.items.filter((s) => !names.has(s.name)),
+    ];
+    if (shared.items.length && profile.skills.status === "unavailable")
+      profile.skills.status = "partial";
+    if (shared.errors || shared.truncated) profile.skills.status = "partial";
+  }
+  send({ type: "profile", inventory: snapshot });
+  return snapshot;
+}
 const isolationDomain = createHash("sha256")
   .update(hostname() + ":" + (process.getuid?.() ?? homedir()))
   .digest("hex");
@@ -181,6 +238,17 @@ async function launch(id) {
   child.unref();
 }
 async function execute(task) {
+  try {
+    await refreshBindings();
+  } catch {
+    send({
+      type: "rejected",
+      id: task?.id,
+      reason:
+        "Local shared skill/tool configuration needs repair on the runner",
+    });
+    return;
+  }
   if (
     !task ||
     typeof task.id !== "string" ||
@@ -325,12 +393,10 @@ async function recover() {
 }
 async function control(message) {
   try {
-    const result = await runnerAction(
-      config,
-      store,
-      message.action,
-      message.args || {},
-    );
+    const result =
+      message.action === "profile"
+        ? await syncProfile()
+        : await runnerAction(config, store, message.action, message.args || {});
     const token = store.get("hub:" + hub.origin)?.token;
     const url = new URL("/runner/control-result", hub);
     url.searchParams.set("id", message.id);
@@ -369,6 +435,7 @@ function connect() {
       type: "hello",
       ...identity,
       providers: available,
+      inventory: profiles.snapshot,
       projects: (config.projects || []).map((p) => ({
         id: p.id,
         name: p.name || p.id,
@@ -392,6 +459,7 @@ function connect() {
         acked = m.after || 0;
         failures = 0;
         console.log("Connected: " + identity.name);
+        void syncProfile().catch(() => {});
         pump();
       }
       if (m.type === "ack") {
@@ -418,6 +486,7 @@ function connect() {
   });
 }
 connect();
+profileTimer = setInterval(() => void syncProfile().catch(() => {}), 60000);
 await recover();
 const heartbeat = setInterval(() => {
   if (socket?.readyState === WebSocket.OPEN) socket.ping();
@@ -430,6 +499,8 @@ for (const signal of ["SIGINT", "SIGTERM"])
     stopped = true;
     clearTimeout(retry);
     clearInterval(heartbeat);
+    clearInterval(profileTimer);
+    closeProfileReaders();
     socket?.close();
     releaseLock();
     store.close();

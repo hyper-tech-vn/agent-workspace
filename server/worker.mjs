@@ -95,7 +95,7 @@ try {
       attachments.push({ ...meta, path: loaded.path });
     }
   }
-  const prepared = await prepareTurn(store, task, workspace.cwd);
+  const prepared = await prepareTurn(store, task, workspace.cwd, config);
   store.set("context:" + id, prepared.context);
   if (task.previous)
     emit({

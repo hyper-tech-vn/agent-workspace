@@ -7,6 +7,7 @@ import {
   scryptSync,
   timingSafeEqual,
 } from "node:crypto";
+import { publicInventory } from "./provider-profile.mjs";
 import { loadAssets } from "./assets.mjs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -182,6 +183,10 @@ const server = createServer(async (req, res) => {
         name: appName,
         archiveUrl,
         owner: actor,
+        accountLabel: actor
+          ? ownerLogin?.owners.get(actor) ||
+            (ownerLogin ? actor : "Local owner")
+          : null,
       });
     if (url.pathname === "/auth/login" && req.method === "GET" && ownerLogin) {
       if (!limit("oidc:" + req.socket.remoteAddress))
@@ -256,6 +261,10 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/state")
       return json(res, 200, {
         owner: actor,
+        accountLabel: actor
+          ? ownerLogin?.owners.get(actor) ||
+            (ownerLogin ? actor : "Local owner")
+          : null,
         runners: [...(store.get("runners") || [])]
           .filter((r) => (r.owner || primaryOwner) === actor)
           .map((r) => ({
@@ -507,6 +516,7 @@ function accept(entry, token) {
     id: entry.id,
     name: entry.name,
     providers: entry.providers,
+    inventory: publicInventory(entry.inventory),
     owner: entry.owner,
     projects: entry.projects || [],
     browser: entry.browser,
@@ -565,6 +575,7 @@ wss.on("connection", (socket, req) => {
         )
           return socket.close();
         const entry = {
+          inventory: publicInventory(message.inventory),
           id: message.id,
           name: message.name.slice(0, 80),
           projects: Array.isArray(message.projects)
@@ -599,6 +610,18 @@ wss.on("connection", (socket, req) => {
       }
       if (!socket.paired) return;
       const runner = socket.runner;
+      if (message.type === "profile") {
+        runner.inventory = publicInventory(message.inventory);
+        const known = store.get("runners") || [];
+        store.set(
+          "runners",
+          known.map((r) =>
+            r.id === runner.id ? { ...r, inventory: runner.inventory } : r,
+          ),
+        );
+        notify();
+        return;
+      }
       if (message.type === "events" && Array.isArray(message.rows)) {
         let after = store.get("after:" + runner.id) || 0;
         for (const row of message.rows.slice(0, 1000)) {
