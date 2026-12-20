@@ -50,13 +50,14 @@ Expose common external capabilities via MCP: browser, Git/CI, artifacts and task
 
 MCP standardizes tool/context exchange; it does not define the application's task memory or guarantee mutation idempotency. The broker must own those rules. Native built-in filesystem and terminal tools still differ by CLI. The UI must show missing capabilities instead of pretending tool parity. Enforce one writer per worktree; parallel writing tasks need separate worktrees and an explicit merge step.
 
-Use ACP where the actual agent advertises the required capabilities; negotiate versions and optional features. Antigravity has native agy acp, Claude has an ACP adapter built on its Agent SDK, and Codex has its native app-server. Do not require a preview protocol version or rewrite a working native engine solely for uniformity.
+Use ACP as the common adapter contract where the actual agent advertises the required capabilities; negotiate versions and optional features. Reuse the maintained @agentclientprotocol/codex-acp adapter built on Codex app-server, @agentclientprotocol/claude-agent-acp built on the Claude Agent SDK, and Antigravity native agy acp. Keep a direct native adapter only where a required capability is not yet exposed or version-compatible. Do not require a preview protocol version or rewrite a working native engine solely for uniformity.
 
 ## Sources checked on 20 December 2026
 
 - [MCP architecture and scope](https://modelcontextprotocol.io/docs/learn/architecture)
 - [ACP session setup](https://agentclientprotocol.com/protocol/session-setup)
 - [Antigravity ACP](https://antigravity.google/docs/cli/acp/)
+- [Codex ACP adapter](https://github.com/agentclientprotocol/codex-acp)
 - [Claude ACP adapter](https://github.com/agentclientprotocol/claude-agent-acp)
 - [Agent Skills specification](https://agentskills.io/specification)
 - [Claude skill discovery](https://code.claude.com/docs/en/skills)
