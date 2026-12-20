@@ -5,6 +5,7 @@ import { Rpc, nativeEnvironment } from "./adapters/rpc.mjs";
 const exec = promisify(execFile),
   cache = new Map(),
   pending = new Map();
+let collection = Promise.resolve();
 const finite = (n) => typeof n === "number" && Number.isFinite(n);
 const percent = (n) => (finite(n) && n >= 0 && n <= 100 ? n : null);
 const epoch = (n) => (finite(n) && n > 0 ? n * 1000 : null);
@@ -243,7 +244,7 @@ export async function readUsage(
     saved = cache.get(key);
   if (!force && saved && Date.now() - saved.observedAt < 30000) return saved;
   if (pending.has(key)) return pending.get(key);
-  const work = (async () => {
+  const work = collection.then(async () => {
     try {
       let result;
       if (provider === "codex") {
@@ -313,7 +314,8 @@ export async function readUsage(
     } finally {
       pending.delete(key);
     }
-  })();
+  });
+  collection = work.catch(() => {});
   pending.set(key, work);
   return work;
 }

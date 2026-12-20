@@ -513,14 +513,14 @@ function accept(entry, token) {
     isolationDomain: entry.isolationDomain,
   });
   store.set("runners", known);
+  const after = store.get("after:" + entry.id) || 0;
+  send(entry.socket, { type: "paired", ...(token ? { token } : {}), after });
   for (const row of store.entries("approval")) {
     const a = row.value,
       task = store.task(a.taskId);
     if (a.status === "answered" && task?.runner === entry.id)
       send(entry.socket, { type: "decision", id: a.id, decision: a.decision });
   }
-  const after = store.get("after:" + entry.id) || 0;
-  send(entry.socket, { type: "paired", ...(token ? { token } : {}), after });
   for (const task of store.tasks())
     if (
       task.runner === entry.id &&
