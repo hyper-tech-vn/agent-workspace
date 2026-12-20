@@ -368,8 +368,10 @@ export function openBrowser(post, runner) {
       sessionStorage.getItem("workspace.browser-token") || crypto.randomUUID();
   sessionStorage.setItem("workspace.browser-token", token);
   let active = false,
-    busy = false;
-  const error = el("p", { class: "error" }),
+    busy = false,
+    closed = false;
+  const status = el("p", { role: "status" }),
+    error = el("p", { class: "error", role: "alert" }),
     address = el("input", {
       "aria-label": "Browser address",
       placeholder: "https://…",
@@ -382,21 +384,33 @@ export function openBrowser(post, runner) {
       placeholder: "Click a field in the image, then type here",
     });
   const take = button("Take control", () => act(active ? "release" : "take"));
-  async function act(action, values = {}) {
+  function setBusy(value) {
+    busy = value;
+    status.textContent = value ? "Browser request in progress…" : "";
+    for (const control of body.querySelectorAll("button, input"))
+      control.disabled = value;
+    image.setAttribute("aria-disabled", String(value));
+    image.style.cursor = value ? "wait" : "";
+  }
+  async function act(action, values = {}, polling = false) {
     if (busy) return;
-    busy = true;
-    error.textContent = "";
+    setBusy(true);
+    if (!polling) error.textContent = "";
+    let request = action;
+    let succeeded = false;
     try {
       const result = await post("control", {
         runner,
         action: "browser",
         args: { action, token, ...values },
       });
+      succeeded = true;
       if (action === "take") active = true;
       if (action === "release") active = false;
       if (result.image) image.src = result.image;
       take.textContent = active ? "Return control to agent" : "Take control";
-      if (active && !["screenshot", "status"].includes(action)) {
+      if (active && !closed && !["screenshot", "status"].includes(action)) {
+        request = "screenshot";
         const shot = await post("control", {
           runner,
           action: "browser",
@@ -405,12 +419,13 @@ export function openBrowser(post, runner) {
         if (shot.image) image.src = shot.image;
       }
       return true;
-    } catch (e) {
-      error.textContent =
-        e.message + " Inspect the screen before repeating any action.";
-      return false;
+    } catch {
+      if (!polling || !error.textContent)
+        error.textContent = `Browser ${request} request failed. Inspect the screen before repeating any action.`;
+      return succeeded;
     } finally {
-      busy = false;
+      setBusy(false);
+      if (closed && active && action !== "release") void act("release");
     }
   }
   image.addEventListener("click", (e) => {
@@ -428,6 +443,7 @@ export function openBrowser(post, runner) {
       "The agent pauses browser control while you hold it. Login stays in the native browser profile.",
     ),
     take,
+    status,
     error,
     el(
       "form",
@@ -471,11 +487,12 @@ export function openBrowser(post, runner) {
   );
   const poll = setInterval(() => {
     if (active && !busy && document.visibilityState === "visible")
-      void act("screenshot");
+      void act("screenshot", {}, true);
   }, 5000);
   dialog.addEventListener("close", () => {
+    closed = true;
     clearInterval(poll);
-    if (active) void act("release");
+    if (active && !busy) void act("release");
   });
   void act("status");
 }
