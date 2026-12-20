@@ -11,6 +11,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Store } from "./store.mjs";
+import { OidcLogin } from "./oidc-login.mjs";
 
 process.umask(0o077);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -31,7 +32,25 @@ const store = new Store(
   ),
 );
 const hash = (value) => createHash("sha256").update(value).digest("hex");
-if (!store.get("password")) {
+const ownerLogin =
+  process.env.WORKSPACE_AUTH === "oidc"
+    ? new OidcLogin(process.env, store)
+    : null;
+if (process.env.NODE_ENV === "production" && !ownerLogin)
+  throw Error("Production requires configured OIDC owner authentication");
+const sessionScope = ownerLogin?.scope || hash(origin.origin + ":password");
+const sessionCookie =
+  origin.protocol === "https:"
+    ? "__Host-workspace_session"
+    : "workspace_session";
+const appName = (process.env.WORKSPACE_NAME || "Agent Workspace").slice(0, 80);
+const archiveUrl = process.env.WORKSPACE_ARCHIVE_URL || "";
+if (archiveUrl) {
+  const archive = new URL(archiveUrl);
+  if (archive.protocol !== "https:" || archive.username || archive.password)
+    throw Error("Invalid archive URL");
+}
+if (!ownerLogin && !store.get("password")) {
   const password =
       process.env.WORKSPACE_PASSWORD || randomBytes(18).toString("base64url"),
     salt = randomBytes(16).toString("hex");
@@ -61,11 +80,26 @@ const session = (req) => {
   const token = (req.headers.cookie || "")
     .split(";")
     .map((s) => s.trim())
-    .find((s) => s.startsWith("workspace_session="))
-    ?.slice(18);
+    .find((s) => s.startsWith(sessionCookie + "="))
+    ?.slice(sessionCookie.length + 1);
   const entry = token && store.get("session:" + hash(token));
-  return entry && entry.expires > Date.now();
+  return (
+    entry &&
+    entry.expires > Date.now() &&
+    (entry.scope === sessionScope || (!ownerLogin && !entry.scope))
+  );
 };
+function issueSession(res) {
+  const token = randomBytes(32).toString("base64url");
+  store.set("session:" + hash(token), {
+    expires: Date.now() + 365 * 86400000,
+    scope: sessionScope,
+  });
+  res.setHeader(
+    "Set-Cookie",
+    `${sessionCookie}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000${origin.protocol === "https:" ? "; Secure" : ""}`,
+  );
+}
 function notify() {
   for (const res of clients)
     if (res.writableLength > 1024 * 1024) res.destroy();
@@ -102,7 +136,53 @@ const server = createServer(async (req, res) => {
       (req.headers.origin && req.headers.origin !== origin.origin)
     )
       return json(res, 403, { error: "Origin denied" });
+    if (url.pathname === "/api/session" && req.method === "GET")
+      return json(res, 200, {
+        authenticated: Boolean(session(req)),
+        loginMethod: ownerLogin ? "oidc" : "password",
+        name: appName,
+        archiveUrl,
+      });
+    if (url.pathname === "/auth/login" && req.method === "GET" && ownerLogin) {
+      if (!limit("oidc:" + req.socket.remoteAddress))
+        return json(res, 429, { error: "Try again in one minute" });
+      const flow = await ownerLogin.start();
+      res.writeHead(302, {
+        Location: flow.location,
+        "Set-Cookie": flow.cookie,
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+      });
+      res.end();
+      return;
+    }
+    if (
+      url.pathname === "/auth/callback" &&
+      req.method === "GET" &&
+      ownerLogin
+    ) {
+      try {
+        await ownerLogin.finish(url, req.headers.cookie || "");
+        issueSession(res);
+        const retained = res.getHeader("Set-Cookie");
+        res.writeHead(303, {
+          Location: "/",
+          "Set-Cookie": [retained, ownerLogin.clearCookie()],
+          "Cache-Control": "no-store",
+          "Referrer-Policy": "no-referrer",
+        });
+        res.end();
+      } catch {
+        res.setHeader("Set-Cookie", ownerLogin.clearCookie());
+        json(res, 401, {
+          error:
+            "Sign-in was denied or expired. Only the configured owner may access this workspace.",
+        });
+      }
+      return;
+    }
     if (url.pathname === "/api/login" && req.method === "POST") {
+      if (ownerLogin) return json(res, 403, { error: "Use owner SSO sign-in" });
       if (!limit("login:" + req.socket.remoteAddress))
         return json(res, 429, { error: "Try again in one minute" });
       const { password } = await input(req),
@@ -116,18 +196,14 @@ const server = createServer(async (req, res) => {
         )
       )
         return json(res, 401, { error: "Invalid password" });
-      const token = randomBytes(32).toString("base64url");
-      store.set("session:" + hash(token), {
-        expires: Date.now() + 365 * 86400000,
-      });
-      res.setHeader(
-        "Set-Cookie",
-        `workspace_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000${origin.protocol === "https:" ? "; Secure" : ""}`,
-      );
+      issueSession(res);
       return json(res, 200, { ok: true });
     }
     if (url.pathname.startsWith("/api/") && !session(req))
-      return json(res, 401, { error: "Sign in to your workspace" });
+      return json(res, 401, {
+        error: "Sign in to your workspace",
+        loginMethod: ownerLogin ? "oidc" : "password",
+      });
     if (url.pathname === "/api/state")
       return json(res, 200, {
         runners: [...(store.get("runners") || [])].map((r) => ({

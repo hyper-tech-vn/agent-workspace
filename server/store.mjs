@@ -27,6 +27,19 @@ export class Store {
     const row = this.db.prepare("SELECT value FROM kv WHERE key=?").get(key);
     return row ? JSON.parse(row.value) : null;
   }
+  take(key) {
+    const row = this.db
+      .prepare("DELETE FROM kv WHERE key=? RETURNING value")
+      .get(key);
+    return row ? JSON.parse(row.value) : null;
+  }
+  pruneExpired(prefix, now = Date.now()) {
+    this.db
+      .prepare(
+        "DELETE FROM kv WHERE key LIKE ? AND json_extract(value,'$.expires') < ?",
+      )
+      .run(prefix + ":%", now);
+  }
   set(key, value) {
     this.db
       .prepare(

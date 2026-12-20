@@ -2,7 +2,7 @@
 
 A self-hosted web workspace for native coding agents. Run Codex, Claude Code and Antigravity from one neutral interface, using the accounts and configuration on your own machine.
 
-**Early preview.** The current adapters use native CLI print/JSON protocols. They do not yet provide interactive tool approval, image attachments, browser streaming, or automatic deployment. Keep the preview on loopback until those capabilities and your deployment controls are reviewed. Existing native sessions are not imported or enumerated; chats created here retain their native session ID and can be resumed.
+**Early preview.** The current adapters use native CLI print/JSON protocols. They do not yet provide interactive tool approval, image attachments, browser streaming, or automatic deployment. Use loopback for development; remote deployments require the owner-only OIDC configuration below and their own reviewed release controls. Existing native sessions are not imported or enumerated; chats created here retain their native session ID and can be resumed.
 
 ## Start locally
 
@@ -45,7 +45,11 @@ A conversation keeps its runner and permission mode, but you can switch provider
 
 ## Remote deployment
 
-The runner connects outbound, so it can stay on a Mac while the hub is hosted elsewhere. Remote connections require HTTPS/WSS. Configure `WORKSPACE_HOST`, `WORKSPACE_PORT`, `WORKSPACE_ORIGIN` and `WORKSPACE_STATE`, terminate TLS at your own reverse proxy, persist the hub database, and run it as a dedicated unprivileged user. Do not expose the development server directly. The prototype is single-owner; organization SSO and multi-user tenancy are not implemented.
+The runner connects outbound, so it can stay on a Mac while the hub is hosted elsewhere. Remote connections require HTTPS/WSS. Configure `WORKSPACE_HOST`, `WORKSPACE_PORT`, `WORKSPACE_ORIGIN` and `WORKSPACE_STATE`, terminate TLS at your own reverse proxy, persist the hub database, and run it as a dedicated unprivileged user. Do not expose the development server directly. The workspace is single-owner. Generic OIDC sign-in supports a pinned owner; multi-user tenancy is not implemented.
+
+For production set `NODE_ENV=production`, `WORKSPACE_AUTH=oidc`, `WORKSPACE_ORIGIN` (HTTPS), `WORKSPACE_OIDC_ISSUER`, `WORKSPACE_OIDC_CLIENT_ID`, `WORKSPACE_OIDC_CLIENT_SECRET`, and `WORKSPACE_OIDC_OWNER_SUB`. Optionally pin a verified email with `WORKSPACE_OIDC_OWNER_EMAIL`. Register the exact callback `<WORKSPACE_ORIGIN>/auth/callback` with your identity provider. Secrets belong in your deployment secret manager. Production refuses password authentication. Login uses PKCE, nonce and one-use expiring state; owner sessions persist in the private database across releases for up to 365 days, scoped to the origin/client/owner.
+
+Optional `WORKSPACE_NAME` changes the visible product name. `WORKSPACE_ARCHIVE_URL` adds an HTTPS link to an existing workspace without importing or modifying its history.
 
 Provider credentials remain on the runner, but prompts and projected responses are stored privately on both hub and runner. Treat both state directories and backups as private. Stop the runner before removing its state. Revocation API: authenticated `POST /api/runner/revoke` with its runner ID. A revoked runner needs a new approved pairing code.
 

@@ -7,6 +7,9 @@ const state = {
   connection: "connecting",
   busy: false,
   authenticated: false,
+  loginMethod: "password",
+  name: "Agent Workspace",
+  archiveUrl: "",
 };
 let source,
   retry,
@@ -49,6 +52,7 @@ async function api(path, options = {}) {
   const data = await response.json();
   if (response.status === 401 && path !== "login") {
     state.authenticated = false;
+    state.loginMethod = data.loginMethod || state.loginMethod;
     login();
     throw Error("Sign in required");
   }
@@ -60,6 +64,25 @@ const post = (path, data) =>
 function login() {
   source?.close();
   root.replaceChildren();
+  if (state.loginMethod === "oidc") {
+    root.append(
+      el(
+        "section",
+        { class: "login" },
+        el("div", { class: "mark" }, "◈"),
+        el("h1", {}, state.name),
+        el(
+          "p",
+          {},
+          "Sign in with your owner account to access your agents and conversations.",
+        ),
+        button("Sign in", () => location.assign("/auth/login"), {
+          class: "primary",
+        }),
+      ),
+    );
+    return;
+  }
   const password = el("input", {
       type: "password",
       autocomplete: "current-password",
@@ -142,7 +165,7 @@ function render() {
     el(
       "header",
       {},
-      el("strong", {}, "◈ Agent Workspace"),
+      el("strong", {}, "◈ " + state.name),
       button("×", () => document.body.classList.remove("nav-open"), {
         class: "mobile-only",
         "aria-label": "Close sidebar",
@@ -177,6 +200,18 @@ function render() {
       "footer",
       {},
       button("Connect a runner", pair),
+      state.archiveUrl
+        ? el(
+            "a",
+            {
+              href: state.archiveUrl,
+              target: "_blank",
+              rel: "noopener noreferrer",
+              class: "archive-link",
+            },
+            "Previous conversations",
+          )
+        : null,
       el(
         "p",
         {},
@@ -588,7 +623,28 @@ document.addEventListener("visibilitychange", () => {
 });
 state.selected =
   new URLSearchParams(location.search).get("task") || state.selected;
-void sync().then(connect);
+async function initialize() {
+  try {
+    const config = await api("session");
+    Object.assign(state, {
+      authenticated: config.authenticated,
+      loginMethod: config.loginMethod,
+      name: config.name,
+      archiveUrl: config.archiveUrl,
+    });
+    document.title = state.name;
+    if (!config.authenticated) {
+      login();
+      return;
+    }
+    await sync();
+    connect();
+  } catch {
+    state.connection = "reconnecting";
+    retry = setTimeout(initialize, 3000);
+  }
+}
+void initialize();
 setInterval(() => {
   if (!document.hidden) void sync();
 }, 30000);
