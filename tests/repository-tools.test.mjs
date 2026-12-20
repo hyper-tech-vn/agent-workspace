@@ -77,6 +77,18 @@ test("real task MCP discovers related context, isolates features and Git plans, 
       ).text,
       "Instructions for two",
     );
+    const receipt = store
+      .taskEvents(id)
+      .map((r) => r.event)
+      .find((e) => e.type === "tool-result" && e.tool === "repository_context");
+    assert.match(
+      receipt.documents.find((d) => d.path === "AGENTS.md").hash,
+      /^[a-f0-9]{64}$/,
+    );
+    assert.doesNotMatch(
+      JSON.stringify(receipt),
+      /Instructions for two|two architecture/,
+    );
     assert.equal(
       (await call("git_status", { project: "one" })).project,
       "one",
