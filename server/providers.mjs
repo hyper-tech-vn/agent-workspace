@@ -198,7 +198,7 @@ export function runNative(task, cwd, event) {
   const { command, args } = invocation(task);
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
-      ([key]) => !key.startsWith("WORKSPACE_"),
+      ([key]) => !key.startsWith("WORKSPACE_") && key !== "NODE_ENV",
     ),
   );
   const child = spawn(command, args, {

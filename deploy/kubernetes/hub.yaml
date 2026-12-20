@@ -41,11 +41,13 @@ spec:
           env:
             - name: WORKSPACE_ORIGIN
               value: https://workspace.example.org
-            - name: WORKSPACE_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: agent-workspace-bootstrap
-                  key: password
+            - name: NODE_ENV
+              value: production
+            - name: WORKSPACE_AUTH
+              value: oidc
+          envFrom:
+            - secretRef:
+                name: agent-workspace-oidc
           volumeMounts:
             - name: state
               mountPath: /data
