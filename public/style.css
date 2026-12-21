@@ -87,6 +87,8 @@ select:focus {
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--line);
+  overflow-y: auto;
+  min-height: 0;
 }
 header {
   display: flex;
@@ -100,7 +102,8 @@ header {
 .new {
   border-color: var(--line);
   text-align: left;
-  margin-bottom: 27px;
+  margin-bottom: 18px;
+  flex-shrink: 0;
 }
 .section-label {
   font-size: 10px;
@@ -109,6 +112,8 @@ header {
   padding: 0 10px 14px;
 }
 .chat {
+  width: 100%;
+  flex-shrink: 0;
   text-align: left;
   display: flex;
   flex-direction: column;
@@ -116,11 +121,15 @@ header {
   margin: 2px 0;
 }
 .chat span {
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
   overflow: hidden;
   width: 100%;
   font-size: 13px;
+  line-height: 1.45;
 }
 .chat small {
   font-size: 11px;
@@ -130,6 +139,7 @@ header {
   background: #ffffff0c;
 }
 .sidebar footer {
+  flex-shrink: 0;
   margin-top: auto;
   padding: 20px 5px 0;
 }
@@ -148,6 +158,7 @@ header {
 main {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
@@ -174,6 +185,7 @@ main {
   margin-right: 6px;
 }
 .messages {
+  min-height: 0;
   flex: 1;
   overflow: auto;
   padding: 32px max(24px, calc((100% - 790px) / 2));
@@ -214,6 +226,7 @@ h1 {
   padding: 15px;
 }
 .composer {
+  flex-shrink: 0;
   margin: 8px max(24px, calc((100% - 790px) / 2)) 20px;
   background: var(--panel);
   border: 1px solid #ffffff16;
@@ -224,7 +237,7 @@ h1 {
 .composer textarea {
   width: 100%;
   resize: vertical;
-  min-height: 65px;
+  min-height: 48px;
   max-height: 180px;
   border: 0;
   background: transparent;
@@ -543,3 +556,27 @@ dialog input {
 .provider-setting input { width: 100%; box-sizing: border-box; }
 .settings-body .routing-toggle { display: flex; align-items: center; gap: 10px; }
 .routing-toggle input { width: auto; }
+
+.conversation-list { flex: 1; min-height: 140px; overflow-y: auto; overscroll-behavior: contain; }
+.sidebar-workspace { flex-shrink: 0; border-top: 1px solid var(--line); margin-top: 12px; padding-top: 16px; }
+.sidebar-workspace .section-label { padding: 0 6px 10px; }
+.workspace-selectors { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.workspace-selectors label { min-width: 0; display: flex; flex-direction: column; gap: 5px; font-size: 11px; color: var(--muted); }
+.workspace-selectors select { width: 100%; min-width: 0; font-size: 12px; padding: 8px; color: #ececee; text-overflow: ellipsis; }
+.workspace-actions { display: flex; gap: 4px; padding-top: 8px; }
+.workspace-actions button { flex: 1; font-size: 12px; }
+.agent-details { margin-top: 8px; font-size: 12px; }
+.agent-details > summary { padding: 10px 4px; cursor: pointer; color: var(--muted); }
+.agent-details .provider-profile { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
+.agent-details .provider-usage { align-items: stretch; flex-direction: column; gap: 8px; }
+.agent-details .provider-usage > span { min-width: 0; }
+.composer > .files-row:empty, .composer > .error:empty { display: none; }
+.composer > .files-row { max-height: 120px; overflow-y: auto; }
+.composer-tools > button { font-size: 12px; }
+@media (max-width: 700px) {
+  .composer { padding: 10px; }
+  .composer textarea { min-height: 48px; max-height: 140px; }
+  .composer .deploy-toggle { width: auto; padding: 0; font-size: 11px; }
+  .composer-tools > button:not(.send) { min-height: 40px; padding: 8px; }
+  .sidebar { padding-top: max(16px, env(safe-area-inset-top)); padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+}

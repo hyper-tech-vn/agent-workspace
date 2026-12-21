@@ -1,3 +1,4 @@
+import { conversations, conversationTitle } from "./conversations.js";
 import { openSettings } from "./settings.js";
 import {
   readOutbox,
@@ -32,6 +33,7 @@ let source,
   syncing = false,
   pending = false,
   refreshTimer;
+let agentDetailsOpen = false;
 const drafts = new Map();
 const fileDrafts = new Map();
 let selectedFiles = [],
@@ -220,20 +222,16 @@ function render() {
     button("+ New conversation", () => setSelected(""), { class: "new" }),
     el("div", { class: "section-label" }, "CONVERSATIONS"),
   );
-  const seen = new Set();
-  for (const item of state.tasks) {
-    let top = item;
-    while (top.previous) {
-      const previous = state.tasks.find((t) => t.id === top.previous);
-      if (!previous) break;
-      top = previous;
-    }
-    if (seen.has(top.id)) continue;
-    seen.add(top.id);
-    sidebar.append(
+  const chatList = el("nav", {
+    class: "conversation-list",
+    "aria-label": "Conversations",
+  });
+  for (const { task: item, root: first, ids } of conversations(state.tasks)) {
+    const title = conversationTitle(first, item);
+    chatList.append(
       button(
         [
-          el("span", {}, (item.displayTitle || item.prompt).slice(0, 60)),
+          el("span", { class: "chat-title" }, title),
           el(
             "small",
             { "data-created": item.created, "data-provider": item.provider },
@@ -241,10 +239,18 @@ function render() {
           ),
         ],
         () => setSelected(item.id),
-        { class: "chat " + (item.id === state.selected ? "selected" : "") },
+        {
+          class: "chat " + (ids.has(state.selected) ? "selected" : ""),
+          title,
+        },
       ),
     );
   }
+  const workspaceInfo = el("section", {
+    class: "sidebar-workspace",
+    "aria-label": "Workspace controls",
+  });
+  sidebar.append(chatList, workspaceInfo);
   sidebar.append(
     el(
       "footer",
@@ -286,8 +292,11 @@ function render() {
       }),
     ),
   );
+  const selectedConversation = conversations(state.tasks).find(
+    ({ task: item, ids }) => ids.has(state.selected),
+  );
   const title = task
-    ? (task.displayTitle || task.prompt).slice(0, 80)
+    ? conversationTitle(selectedConversation?.root || task, task)
     : "New conversation";
   const main = el(
     "main",
@@ -706,28 +715,53 @@ function render() {
     el(
       "div",
       { class: "composer-tools" },
-      runner,
-      project,
-      provider,
-      mode,
       el("label", { class: "deploy-toggle" }, deploy, "Deploy khi hoàn tất"),
       button("Attach", () => document.querySelector("#file-upload").click()),
-      button("Workspace", () => openWorkspace(post, runner.value)),
-      state.runners.find((r) => r.id === runner.value)?.browser
-        ? button("Browser", () => openBrowser(post, runner.value))
-        : null,
       task && ["queued", "running", "waiting-approval"].includes(task.status)
         ? button("Stop", () => post("stop", { id: task.id }))
         : null,
       submit,
     ),
     error,
+  );
+  const agentDetails = el(
+    "details",
+    { class: "agent-details" },
+    el("summary", {}, "Account, quota & tools"),
     metering,
     el(
       "small",
       { class: "muted" },
-      "Native login stays on the runner. Review supported permission requests here; deployment follows repository release gates.",
+      "Native login stays on the runner. Deployment follows repository release gates.",
     ),
+  );
+  agentDetails.open = agentDetailsOpen;
+  agentDetails.addEventListener("toggle", () => {
+    agentDetailsOpen = agentDetails.open;
+  });
+  workspaceInfo.append(
+    el("div", { class: "section-label" }, "WORKSPACE"),
+    el(
+      "div",
+      { class: "workspace-selectors" },
+      ...[
+        ["Runner", runner],
+        ["Repository", project],
+        ["Agent", provider],
+        ["Permissions", mode],
+      ].map(([label, control]) =>
+        el("label", {}, el("span", {}, label), control),
+      ),
+    ),
+    el(
+      "div",
+      { class: "workspace-actions" },
+      button("Workspace", () => openWorkspace(post, runner.value)),
+      state.runners.find((r) => r.id === runner.value)?.browser
+        ? button("Browser", () => openBrowser(post, runner.value))
+        : null,
+    ),
+    agentDetails,
   );
   const upload = el("input", {
     type: "file",
