@@ -435,6 +435,7 @@ function render() {
         "aria-label": "Toggle sidebar",
       }),
       el("strong", {}, title),
+      el("span", { class: "provider-badge", "aria-label": "Current provider" }),
       el(
         "span",
         { class: "connection " + state.connection },
@@ -584,8 +585,16 @@ function render() {
     provider.value =
       oldProvider || task?.provider || provider.options[0]?.value || "";
     if (!provider.value && provider.options.length) provider.selectedIndex = 0;
+    applyProviderTheme(provider.value);
+    const badge = main.querySelector(".provider-badge");
+    badge.textContent = provider.selectedOptions[0]?.textContent || "Agent";
   }
   fillProviders();
+  provider.addEventListener("change", () => {
+    applyProviderTheme(provider.value);
+    main.querySelector(".provider-badge").textContent =
+      provider.selectedOptions[0]?.textContent || "Agent";
+  });
   runner.addEventListener("change", fillProviders);
   const project = select(
     "Repository",
@@ -993,21 +1002,32 @@ function render() {
       restored.setSelectionRange(...selection);
   }
 }
+function applyProviderTheme(
+  provider = document.documentElement.dataset.provider || "codex",
+) {
+  const allowed = ["codex", "claude", "antigravity"];
+  const current = allowed.includes(provider) ? provider : "codex";
+  document.documentElement.dataset.provider = current;
+  const preference = localStorage.getItem("workspace.theme") || "auto";
+  document.documentElement.dataset.theme =
+    preference === "auto" ? current : preference;
+}
 function themePicker() {
   const picker = select(
     "Appearance",
     [
+      ["auto", "Follow provider"],
       ["neutral", "Neutral"],
-      ["codex", "Codex accent"],
-      ["claude", "Claude accent"],
-      ["antigravity", "Antigravity accent"],
+      ["codex", "Codex · Graphite"],
+      ["claude", "Claude · Warm"],
+      ["antigravity", "Antigravity · Orbit"],
     ],
-    localStorage.getItem("workspace.theme") || "neutral",
+    localStorage.getItem("workspace.theme") || "auto",
   );
-  document.documentElement.dataset.theme = picker.value;
+  applyProviderTheme();
   picker.addEventListener("change", () => {
-    document.documentElement.dataset.theme = picker.value;
     localStorage.setItem("workspace.theme", picker.value);
+    applyProviderTheme();
   });
   return picker;
 }
