@@ -745,3 +745,42 @@ dialog input {
 .transcript-extra pre { white-space:pre-wrap; overflow-wrap:anywhere; max-width:100%; max-height:280px; overflow-y:auto; }
 .turn-handoffs { overflow-wrap:anywhere; }
 .code-block { min-width:0; max-width:100%; }
+
+/* Provider workspaces: distinct surfaces with the same navigation and controls. */
+:root { --workspace-bg:#17181a; --sidebar-bg:#111214; --composer-bg:#252525; --surface-bg:#222326; --user-bg:#ffffff07; --workspace-glow:transparent; --text:#ececee; --response-ink:#e2e3e7; }
+:root[data-theme="codex"] { --workspace-bg:#151918; --sidebar-bg:#101412; --composer-bg:#232b27; --surface-bg:#1c2420; --user-bg:#a8c9b00c; --workspace-glow:#7bba8f08; --accent:#b3dfbf; --muted:#a0ada5; --panel:#1c2420; --line:#b3dfbf19; }
+:root[data-theme="claude"] { --workspace-bg:#221e1b; --sidebar-bg:#191613; --composer-bg:#332b26; --surface-bg:#2c251f; --user-bg:#e5b3980e; --workspace-glow:#db9b7110; --accent:#f0b79a; --muted:#b4a69a; --panel:#2c251f; --line:#f0b79a1e; --text:#f1e9df; --response-ink:#e9ded0; }
+:root[data-theme="antigravity"] { --workspace-bg:#111629; --sidebar-bg:#0d1120; --composer-bg:#222943; --surface-bg:#1c2239; --user-bg:#a2b6ff10; --workspace-glow:#8975ff19; --accent:#bfcaff; --muted:#a3adc7; --panel:#1c2239; --line:#bfcaff20; --text:#ebeeff; --response-ink:#e0e6fc; }
+:root { color:var(--text); background-color:var(--workspace-bg); }
+body { background:var(--workspace-bg); }
+main { background:radial-gradient(ellipse at 85% 0%,var(--workspace-glow),transparent 58%),var(--workspace-bg); transition:background-color .25s ease; }
+.sidebar { background:var(--sidebar-bg); transition:background-color .25s ease,margin-left .22s cubic-bezier(.2,.7,.2,1),transform .24s cubic-bezier(.2,.7,.2,1),visibility .24s; }
+.composer { background:var(--composer-bg); border:1px solid var(--line); box-shadow:0 8px 32px #00000012; transition:background-color .25s ease,border-color .2s ease; }
+.provider-switch-select,.sidebar-preferences select,.workspace-selectors select { background-color:var(--surface-bg); color:var(--text); border-color:var(--line); }
+.chat.selected { background:var(--surface-bg); border-color:var(--line); }
+.user-message { background:var(--user-bg); border:1px solid var(--line); }
+.answer { color:var(--response-ink); }
+.answer strong { color:var(--text); }
+.topbar { gap:10px; }
+.topbar strong { min-width:0; }
+.provider-badge { display:inline-flex; align-items:center; gap:5px; flex-shrink:0; padding:4px 8px; border:1px solid var(--line); border-radius:8px; font-size:10px; font-weight:550; color:var(--accent); background:var(--surface-bg); white-space:nowrap; }
+:root[data-provider="codex"] .provider-badge::before { content:">_"; font-family:monospace; }
+:root[data-provider="claude"] .provider-badge::before { content:"✳"; }
+:root[data-provider="antigravity"] .provider-badge::before { content:"✦"; }
+:root[data-theme="claude"] .welcome h1 { font-family:Georgia,"Iowan Old Style",serif; font-weight:450; }
+:root[data-theme="claude"] .composer { border-radius:22px; }
+:root[data-theme="antigravity"] .composer { box-shadow:0 0 0 1px #bfcaff06,0 10px 36px #080c2580; }
+:root[data-theme="codex"] .turn-status.is-active .status-indicator { border-radius:4px; }
+:root[data-theme="antigravity"] .turn-status.is-active .status-indicator { box-shadow:0 0 10px #a6a1ff30; }
+.chat-turn[data-provider="codex"] { --turn-accent:#b3dfbf; }
+.chat-turn[data-provider="claude"] { --turn-accent:#f0b79a; }
+.chat-turn[data-provider="antigravity"] { --turn-accent:#bfcaff; }
+.chat-turn .agent-mark { color:var(--turn-accent,var(--accent)); }
+.chat-turn[data-provider="codex"] .agent-mark { font-family:monospace; font-size:12px; border-radius:7px; }
+.chat-turn[data-provider="claude"] .agent-mark { border-radius:50%; font-size:21px; }
+.chat-turn[data-provider="claude"] .answer { font-family:Georgia,"Iowan Old Style",serif; font-size:16px; line-height:1.8; }
+.chat-turn[data-provider="antigravity"] .agent-mark { background:#9b92ff0b; font-size:19px; }
+@media(max-width:700px) { .topbar { gap:7px; } .provider-badge { padding:3px 6px; font-size:9px; } .topbar .connection { font-size:10px; } }
+@media(prefers-reduced-motion:reduce) { main,.sidebar,.composer { transition:none; } }
+
+.composer .send { background:var(--accent); color:var(--accent-ink); }

@@ -523,6 +523,11 @@ export function updateTranscript(
       );
     previous = turn.node;
     turn.entry = entry;
+    turn.node.dataset.provider = item.provider || "codex";
+    setText(
+      turn.agent.querySelector(".agent-mark"),
+      { codex: ">_", claude: "✳", antigravity: "✦" }[item.provider] || "◈",
+    );
     setText(turn.prompt, item.prompt || "");
     setText(
       turn.name,
