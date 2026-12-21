@@ -11,6 +11,8 @@ const names = [
   "panels.js",
   "connections.js",
   "settings.js",
+  "provider-picker.js",
+  "dialog.js",
   "usage.js",
   "profile.js",
   "recovery.js",

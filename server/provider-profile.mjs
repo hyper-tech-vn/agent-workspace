@@ -1,4 +1,5 @@
 /** Public metadata only. Never read credential files or serialize native config. */
+import { publicModels, antigravityModels } from "./model-catalog.mjs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { query } from "@anthropic-ai/claude-agent-sdk";
@@ -39,6 +40,7 @@ export function publicProfile(raw) {
       source: text(account.source),
     },
     skills: section(),
+    models: publicModels(raw.models),
     tools: section(),
   };
   if (clean.account.status !== "signed-in") clean.account.email = null;
@@ -164,6 +166,20 @@ export async function collectProfile(provider, cwd, { sharedMcp = {} } = {}) {
       } catch {}
       try {
         const data = await rpc.call(
+          "model/list",
+          { limit: 100, includeHidden: false },
+          8000,
+        );
+        raw.models = {
+          status: "available",
+          items: (data.data || []).map((m) => ({
+            id: m.model || m.id,
+            name: m.displayName || m.model || m.id,
+          })),
+        };
+      } catch {}
+      try {
+        const data = await rpc.call(
           "skills/list",
           { cwds: [cwd], forceReload: true },
           8000,
@@ -251,6 +267,15 @@ export async function collectProfile(provider, cwd, { sharedMcp = {} } = {}) {
           mcpServers: sharedMcp,
         },
       });
+      try {
+        raw.models = {
+          status: "available",
+          items: (await q.supportedModels()).map((m) => ({
+            id: m.value,
+            name: m.displayName,
+          })),
+        };
+      } catch {}
       const [commands, servers] = await Promise.all([
         q.supportedCommands(),
         q.mcpServerStatus(),
@@ -287,6 +312,11 @@ export async function collectProfile(provider, cwd, { sharedMcp = {} } = {}) {
     } catch (e) {
       raw.account = antigravityAccount(e.stdout || "", e.code);
     }
+    try {
+      raw.models = antigravityModels(
+        (await command("agy", ["models"], cwd)).stdout,
+      );
+    } catch {}
     // This CLI does not expose a structured skill/tool inventory. Do not invent it.
     try {
       const r = await command("agy", ["mcp", "list"], cwd);

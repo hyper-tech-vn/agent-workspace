@@ -1,3 +1,4 @@
+import { createDialog as modal } from "./dialog.js";
 import { openConnections, openArchitecture } from "./connections.js";
 const el = (tag, attrs = {}, ...children) => {
   const n = document.createElement(tag);
@@ -13,24 +14,6 @@ const el = (tag, attrs = {}, ...children) => {
 };
 const button = (text, fn, attrs = {}) =>
   el("button", { type: "button", onclick: fn, ...attrs }, text);
-function modal(title) {
-  const body = el("section", { class: "panel-body" }),
-    dialog = el(
-      "dialog",
-      { class: "panel-dialog" },
-      el(
-        "header",
-        {},
-        el("strong", {}, title),
-        button("Close", () => dialog.close()),
-      ),
-      body,
-    );
-  dialog.addEventListener("close", () => dialog.remove());
-  document.body.append(dialog);
-  dialog.showModal();
-  return { dialog, body };
-}
 export function fileCard(file) {
   const href = "/api/files/" + encodeURIComponent(file.id);
   const link = el(
@@ -267,7 +250,9 @@ export async function openWorkspace(post, runner) {
         ),
       );
       if (result.entries) {
-        for (const item of result.entries)
+        for (const item of result.entries.filter(
+          (item) => item.name !== ".DS_Store",
+        ))
           view.append(
             button(
               (item.directory ? "📁 " : "") + item.name,
@@ -406,12 +391,25 @@ export function openBrowser(post, runner) {
       autocomplete: "off",
       placeholder: "Click a field in the image, then type here",
     });
+  dialog.classList.add("browser-panel");
+  image.hidden = true;
+  const empty = el(
+    "div",
+    { class: "browser-empty" },
+    "Take control to view and use the browser.",
+  );
   const take = button("Take control", () => act(active ? "release" : "take"));
+  function showImage(value) {
+    if (!value) return;
+    image.src = value;
+    image.hidden = false;
+    empty.hidden = true;
+  }
   function setBusy(value) {
     busy = value;
     status.textContent = value ? "Browser request in progress…" : "";
     for (const control of body.querySelectorAll("button, input"))
-      control.disabled = value;
+      control.disabled = value || (control !== take && !active);
     image.setAttribute("aria-disabled", String(value));
     image.style.cursor = value ? "wait" : "";
   }
@@ -430,7 +428,7 @@ export function openBrowser(post, runner) {
       succeeded = true;
       if (action === "take") active = true;
       if (action === "release") active = false;
-      if (result.image) image.src = result.image;
+      showImage(result.image);
       take.textContent = active ? "Return control to agent" : "Take control";
       if (active && !closed && !["screenshot", "status"].includes(action)) {
         request = "screenshot";
@@ -439,7 +437,7 @@ export function openBrowser(post, runner) {
           action: "browser",
           args: { action: "screenshot", token },
         });
-        if (shot.image) image.src = shot.image;
+        showImage(shot.image);
       }
       return true;
     } catch {
@@ -463,7 +461,7 @@ export function openBrowser(post, runner) {
     el(
       "p",
       {},
-      "The agent pauses browser control while you hold it. Login stays in the native browser profile.",
+      "Take over when you need to sign in. Return control when finished.",
     ),
     take,
     status,
@@ -481,31 +479,41 @@ export function openBrowser(post, runner) {
       button("Refresh image", () => act("screenshot")),
     ),
     image,
+    empty,
     el(
-      "form",
-      {
-        onsubmit: async (e) => {
-          e.preventDefault();
-          if (active && text.value && (await act("type", { text: text.value })))
-            text.value = "";
+      "details",
+      { class: "browser-keyboard" },
+      el("summary", {}, "Keyboard & typing"),
+      el(
+        "form",
+        {
+          onsubmit: async (e) => {
+            e.preventDefault();
+            if (
+              active &&
+              text.value &&
+              (await act("type", { text: text.value }))
+            )
+              text.value = "";
+          },
         },
-      },
-      text,
-      el("button", { type: "submit" }, "Type into browser"),
-    ),
-    el(
-      "div",
-      { class: "panel-toolbar" },
-      ...[
-        "Tab",
-        "Shift+Tab",
-        "Enter",
-        "Backspace",
-        "Escape",
-        "ControlOrMeta+A",
-      ].map((key) => button(key, () => active && act("key", { key }))),
-      button("Scroll up", () => active && act("scroll", { delta: -500 })),
-      button("Scroll down", () => active && act("scroll", { delta: 500 })),
+        text,
+        el("button", { type: "submit" }, "Type into browser"),
+      ),
+      el(
+        "div",
+        { class: "panel-toolbar" },
+        ...[
+          "Tab",
+          "Shift+Tab",
+          "Enter",
+          "Backspace",
+          "Escape",
+          "ControlOrMeta+A",
+        ].map((key) => button(key, () => active && act("key", { key }))),
+        button("Scroll up", () => active && act("scroll", { delta: -500 })),
+        button("Scroll down", () => active && act("scroll", { delta: 500 })),
+      ),
     ),
   );
   const poll = setInterval(() => {

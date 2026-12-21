@@ -1,3 +1,4 @@
+import { createDialog as panel } from "./dialog.js";
 const el = (tag, attrs = {}, ...children) => {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -12,25 +13,6 @@ const el = (tag, attrs = {}, ...children) => {
 };
 const button = (label, fn) =>
   el("button", { type: "button", onclick: fn }, label);
-function panel(title) {
-  const body = el("section", { class: "panel-body" }),
-    dialog = el(
-      "dialog",
-      { class: "panel-dialog" },
-      el(
-        "header",
-        {},
-        el("strong", {}, title),
-        button("Close", () => dialog.close()),
-      ),
-      body,
-    );
-  dialog.addEventListener("close", () => dialog.remove());
-  document.body.append(dialog);
-  dialog.showModal();
-  return { body, dialog };
-}
-
 export async function openConnections(
   post,
   runner,
