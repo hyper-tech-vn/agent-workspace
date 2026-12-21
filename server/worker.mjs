@@ -155,22 +155,21 @@ try {
       signal: controller.signal,
       mcp,
       sharedMcp: config.sharedMcp || {},
-      receiveFollowUp:
-        task.provider === "codex"
-          ? () => {
-              const request = store.take("native-queue-request:" + id);
-              if (!request || Date.now() >= request.expires) return null;
-              return {
-                ...request,
-                acknowledge(receipt) {
-                  store.set("native-queue-receipt:" + request.requestId, {
-                    ...receipt,
-                    expires: Date.now() + 60000,
-                  });
-                },
-              };
-            }
-          : undefined,
+      receiveFollowUp: ["codex", "claude"].includes(task.provider)
+        ? () => {
+            const request = store.take("native-queue-request:" + id);
+            if (!request || Date.now() >= request.expires) return null;
+            return {
+              ...request,
+              acknowledge(receipt) {
+                store.set("native-queue-receipt:" + request.requestId, {
+                  ...receipt,
+                  expires: Date.now() + 60000,
+                });
+              },
+            };
+          }
+        : undefined,
     });
   const authored = store.get("checkpoint:" + task.conversationId) || {},
     events = store.taskEvents(id);
