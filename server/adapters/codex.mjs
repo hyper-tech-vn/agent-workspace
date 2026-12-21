@@ -93,6 +93,7 @@ export async function codexTurn(
         followUps.delete(p.item.clientId)
       ) {
         emit({ type: "activity", text: "Codex started the queued follow-up" });
+        emit({ type: "delta", text: "\n\n" });
       }
       if (row.method === "item/agentMessage/delta") {
         streamed.add(p.itemId);

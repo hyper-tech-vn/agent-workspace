@@ -1051,3 +1051,35 @@ main { background:radial-gradient(ellipse at 85% 0%,var(--workspace-glow),transp
 .answer-table .align-center { text-align:center; }
 .answer-table .align-right { text-align:right; }
 @media(max-width:700px) { .answer-table th,.answer-table td { padding:10px 12px; } }
+
+.approval-question {
+  border: 0;
+  margin: 0.75rem 0;
+  min-width: 0;
+  padding: 0;
+}
+.approval-question legend {
+  margin-bottom: 0.5rem;
+  overflow-wrap: anywhere;
+}
+.approval-option {
+  align-items: center;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  gap: 0.75rem;
+  margin-bottom: 0.5rem;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+  padding: 0.5rem 0.75rem;
+}
+.approval-option small {
+  display: block;
+}
+.approval-question > input {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-height: 44px;
+  width: 100%;
+}

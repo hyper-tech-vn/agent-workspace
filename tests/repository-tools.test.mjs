@@ -70,6 +70,32 @@ test("real task MCP discovers related context, isolates features and Git plans, 
         assert.ok(!r.isError, r.content[0].text);
         return JSON.parse(r.content[0].text);
       };
+    store.status(id, "running");
+    const reply = call("ask_user", {
+      question: "How will you handle the review?",
+      options: ["I will review", "Skip this review"],
+    });
+    let question;
+    for (let attempt = 0; attempt < 100 && !question; attempt++) {
+      question = store
+        .entries("approval")
+        .map(({ value }) => value)
+        .find((value) => value.taskId === id && value.status === "pending");
+      if (!question) await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(question.kind, "question");
+    assert.deepEqual(question.details.questions[0].options, [
+      { label: "I will review" },
+      { label: "Skip this review" },
+    ]);
+    assert.equal(
+      store.decide("approval:" + question.id, {
+        allow: true,
+        answers: { response: { answers: ["I will review"] } },
+      }),
+      true,
+    );
+    assert.deepEqual(await reply, { answer: "I will review" });
     assert.equal((await call("repository_catalog")).repositories.length, 2);
     assert.equal(
       (await call("repository_context", { project: "two" })).documents.find(
