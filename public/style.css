@@ -884,3 +884,5 @@ main { background:radial-gradient(ellipse at 85% 0%,var(--workspace-glow),transp
 :root:is([data-theme="claude"],[data-theme="antigravity"]) :is(.chat small,.provider-profile small,.repository-choice small) { color:var(--muted); opacity:1; }
 :root:is([data-theme="claude"],[data-theme="antigravity"]) :is(.agent-name,.provider-switch-heading) { color:var(--text); }
 :root:is([data-theme="claude"],[data-theme="antigravity"]) .provider-switch-select:disabled { opacity:1; color:var(--muted); }
+
+:root:is([data-theme="claude"],[data-theme="antigravity"]) :is(.phase-hint,.phase-elapsed) { color:var(--muted); }
