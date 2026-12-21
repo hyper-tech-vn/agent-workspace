@@ -34,7 +34,13 @@ export const providers = {
   },
 };
 export function invocation(task) {
-  const readOnly = task.mode !== "workspace-write";
+  const readOnly = task.mode === "read-only";
+  const full = task.mode === "full-access";
+  const sandbox = full
+    ? "danger-full-access"
+    : readOnly
+      ? "read-only"
+      : "workspace-write";
   if (task.provider === "codex") {
     if (task.nativeId)
       return {
@@ -42,7 +48,8 @@ export function invocation(task) {
         args: [
           "exec",
           "--sandbox",
-          readOnly ? "read-only" : "workspace-write",
+          sandbox,
+          ...(full ? ["-c", 'approval_policy="never"'] : []),
           "resume",
           task.nativeId,
           "--json",
@@ -59,7 +66,8 @@ export function invocation(task) {
         "--no-subagents",
         "--skip-git-repo-check",
         "--sandbox",
-        readOnly ? "read-only" : "workspace-write",
+        sandbox,
+        ...(full ? ["-c", 'approval_policy="never"'] : []),
         "--model",
         task.model || "gpt-6.2-sol",
         "-",
@@ -76,7 +84,7 @@ export function invocation(task) {
         "stream-json",
         "--include-partial-messages",
         "--permission-mode",
-        readOnly ? "plan" : "acceptEdits",
+        full ? "bypassPermissions" : readOnly ? "plan" : "acceptEdits",
         ...(task.nativeId ? ["--resume", task.nativeId] : []),
         ...(task.model ? ["--model", task.model] : []),
       ],
@@ -89,9 +97,9 @@ export function invocation(task) {
         "stream-json",
         "--input-format",
         "stream-json",
-        "--sandbox",
+        ...(full ? ["--dangerously-skip-permissions"] : ["--sandbox"]),
         "--mode",
-        readOnly ? "plan" : "accept-edits",
+        full ? "auto" : readOnly ? "plan" : "accept-edits",
         ...(task.nativeId ? ["--conversation", task.nativeId] : []),
         ...(task.model ? ["--model", task.model] : []),
         "--print=",

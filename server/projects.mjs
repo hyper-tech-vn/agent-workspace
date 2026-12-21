@@ -1,3 +1,4 @@
+import { editableMode } from "./permissions.mjs";
 import {
   mkdir,
   realpath,
@@ -156,7 +157,7 @@ export class Projects {
     if (
       task.project &&
       this.project(task.project).readOnly &&
-      task.mode === "workspace-write"
+      editableMode(task.mode)
     )
       throw Error("Repository is configured read-only");
     const root = task.conversationId || task.id,
@@ -176,7 +177,7 @@ export class Projects {
       return existing;
     }
     if (!task.project) {
-      if (task.mode === "workspace-write") {
+      if (editableMode(task.mode)) {
         const branch = await git(this.config.legacyCwd, [
           "branch",
           "--show-current",
@@ -199,14 +200,14 @@ export class Projects {
     const p = await this.initialize(task.project);
     if (p.project.kind === "folder") {
       if (
-        task.mode === "workspace-write" &&
+        editableMode(task.mode) &&
         this.store
           .activeTasks()
           .some(
             (t) =>
               t.id !== task.id &&
               t.conversationId !== root &&
-              t.mode === "workspace-write" &&
+              editableMode(t.mode) &&
               (t.project === task.project ||
                 this.store.get(
                   "workspace:" + t.conversationId + ":" + task.project,

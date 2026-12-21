@@ -1,3 +1,4 @@
+import { editableMode } from "./permissions.mjs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -224,7 +225,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             "No trusted deployment adapter is configured; follow this project existing release workflow",
           );
         const start = request.params.name === "deploy_start";
-        if (start && (!task.deploy || task.mode !== "workspace-write"))
+        if (start && (!task.deploy || !editableMode(task.mode)))
           throw Error("Deployment intent is OFF for this turn");
         if (start && !/^[a-f0-9]{40}$/.test(a.source))
           throw Error("Exact published source SHA required");
@@ -321,18 +322,19 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           throw Error("Git plan is outside this task");
         const authorizedDelivery =
           task.deploy &&
-          task.mode === "workspace-write" &&
+          editableMode(task.mode) &&
           ["sync-main", "merge-main", "push-feature", "merge-pr"].includes(
             plan.operation,
           );
-        const decision = authorizedDelivery
-          ? { allow: true }
-          : await approval.ask({
-              kind: "git",
-              title: "Git: " + plan.operation,
-              details: plan,
-              choices: ["allow-once", "deny"],
-            });
+        const decision =
+          authorizedDelivery || task.mode === "full-access"
+            ? { allow: true }
+            : await approval.ask({
+                kind: "git",
+                title: "Git: " + plan.operation,
+                details: plan,
+                choices: ["allow-once", "deny"],
+              });
         if (!decision.allow) throw Error("Owner denied Git operation");
         result = await projects.apply(a.planId);
         emit({ type: "git-result", operation: plan.operation, result });

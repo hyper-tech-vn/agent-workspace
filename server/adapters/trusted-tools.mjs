@@ -16,10 +16,13 @@ const scoped = new Set([
 ]);
 export function preapprovedTaskTool(name, task) {
   if (name === "deploy_start")
-    return task.deploy === true && task.mode === "workspace-write";
+    return (
+      task.deploy === true &&
+      ["workspace-write", "full-access"].includes(task.mode)
+    );
   if (
     ["git_plan", "git_apply", "repository_workspace"].includes(name) &&
-    task.mode !== "workspace-write"
+    !["workspace-write", "full-access"].includes(task.mode)
   )
     return false;
   return scoped.has(name);

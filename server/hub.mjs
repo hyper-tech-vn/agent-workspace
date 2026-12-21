@@ -1,4 +1,9 @@
 import {
+  editableMode,
+  permissionModes,
+  defaultPermissionMode,
+} from "./permissions.mjs";
+import {
   policyKey,
   savedPolicy,
   routingPolicy,
@@ -347,12 +352,13 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/tasks" && req.method === "POST") {
       const data = await input(req);
+      data.mode ??= defaultPermissionMode;
       if (
         !/^[0-9a-f-]{36}$/i.test(data.id) ||
         typeof data.prompt !== "string" ||
         !data.prompt.trim() ||
         data.prompt.length > 100000 ||
-        !["read-only", "workspace-write"].includes(data.mode)
+        !permissionModes.includes(data.mode)
       )
         return json(res, 400, { error: "Invalid task" });
       const runner = runners.get(data.runner);
@@ -390,7 +396,6 @@ const server = createServer(async (req, res) => {
           !previous ||
           !owns(previous, actor) ||
           previous.runner !== data.runner ||
-          previous.mode !== data.mode ||
           ![
             "completed",
             "failed",
@@ -400,7 +405,7 @@ const server = createServer(async (req, res) => {
         )
           return json(res, 409, {
             error:
-              "Wait for the current run to stop; continuation keeps its runner and permission mode",
+              "Wait for the current run to stop; continuation keeps its runner",
           });
       }
       const previous = data.previous ? store.task(data.previous) : null;
@@ -412,7 +417,7 @@ const server = createServer(async (req, res) => {
       if (
         data.deploy &&
         (!runner.projects?.some((p) => p.id === project && p.deploy) ||
-          data.mode !== "workspace-write")
+          !editableMode(data.mode))
       )
         return json(res, 400, {
           error:

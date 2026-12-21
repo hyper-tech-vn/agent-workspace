@@ -1,3 +1,4 @@
+import { editableMode, permissionModes } from "./permissions.mjs";
 import WebSocket from "ws";
 import { homedir, hostname } from "node:os";
 import { join, resolve, basename, dirname } from "node:path";
@@ -305,7 +306,7 @@ async function execute(task) {
     typeof task.prompt !== "string" ||
     task.prompt.length > 100000 ||
     !available.some((p) => p.id === task.provider) ||
-    !["read-only", "workspace-write"].includes(task.mode)
+    !permissionModes.includes(task.mode)
   )
     return;
   const old = store.task(task.id);
@@ -323,9 +324,7 @@ async function execute(task) {
   if (
     (!task.project &&
       active.some(
-        (t) =>
-          !t.project &&
-          (t.mode === "workspace-write" || task.mode === "workspace-write"),
+        (t) => !t.project && (editableMode(t.mode) || editableMode(task.mode)),
       )) ||
     active.length >= (config.maxJobs || 2)
   ) {
@@ -336,7 +335,6 @@ async function execute(task) {
     const previous = store.task(task.previous);
     if (
       !previous ||
-      previous.mode !== task.mode ||
       ![
         "completed",
         "failed",

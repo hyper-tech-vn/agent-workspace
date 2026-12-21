@@ -375,14 +375,15 @@ test("empty and read-only repositories remain visible and cannot silently become
   const f = await fixture();
   try {
     f.projects.projects[0].readOnly = true;
-    await assert.rejects(
-      f.projects.workspace({
-        id: randomUUID(),
-        project: "demo",
-        mode: "workspace-write",
-      }),
-      /read-only/,
-    );
+    for (const mode of ["workspace-write", "full-access"])
+      await assert.rejects(
+        f.projects.workspace({
+          id: randomUUID(),
+          project: "demo",
+          mode,
+        }),
+        /read-only/,
+      );
     await assert.rejects(
       f.projects.plan("demo", "main", "sync-main"),
       /read-only/,
