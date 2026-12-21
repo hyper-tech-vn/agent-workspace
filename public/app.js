@@ -25,6 +25,7 @@ const root = document.querySelector("#app");
 const state = {
   runners: [],
   tasks: [],
+  followUps: [],
   selected: localStorage.getItem("workspace.chat") || "",
   detail: null,
   pendingSend: null,
@@ -708,11 +709,9 @@ function render() {
     "aria-label": "Deploy khi hoàn tất",
     "data-chat": state.selected || "",
   });
-  const fixedDeployIntent =
+  const running =
     task && ["queued", "running", "waiting-approval"].includes(task.status);
-  deploy.checked = fixedDeployIntent
-    ? task.deploy === true
-    : (oldDeploy ?? task?.deploy ?? pendingForView()?.deploy ?? false);
+  deploy.checked = oldDeploy ?? pendingForView()?.deploy ?? (!running && task?.deploy === true);
   const mode = select(
     "Permissions",
     [
@@ -728,14 +727,11 @@ function render() {
     const profile = state.runners
       .find((r) => r.id === runner.value)
       ?.projects?.find((p) => p.id === project.value);
-    deploy.disabled =
-      fixedDeployIntent || mode.value === "read-only" || !profile?.deploy;
-    deploy.title = fixedDeployIntent
-      ? "This run keeps its saved deployment intent. Configure the next turn after it finishes."
-      : deploy.disabled
-        ? "Choose an editable repository with deployment configured"
-        : "Run tests, push, follow release gates and verify production";
-    if (deploy.disabled && !fixedDeployIntent) deploy.checked = false;
+    deploy.disabled = mode.value === "read-only" || !profile?.deploy;
+    deploy.title = deploy.disabled
+      ? "Choose an editable repository with deployment configured"
+      : "Run tests, push, follow release gates and verify production";
+    if (deploy.disabled) deploy.checked = false;
   };
   mode.addEventListener("change", updateDeploy);
   project.addEventListener("change", updateDeploy);
@@ -743,15 +739,7 @@ function render() {
   updateDeploy();
   provider.disabled = state.busy;
   mode.disabled = state.busy;
-  if (task) {
-    runner.disabled = true;
-    provider.disabled =
-      state.busy ||
-      !["completed", "failed", "cancelled", "uncertain"].includes(task.status);
-    mode.disabled =
-      state.busy ||
-      !["completed", "failed", "cancelled", "uncertain"].includes(task.status);
-  }
+  if (task) runner.disabled = true;
   function chooseProvider() {
     if (provider.disabled) return;
     const target = state.runners.find(r => r.id === runner.value);
@@ -770,7 +758,7 @@ function render() {
   providerButton = button("", chooseProvider, { class: "provider-switch-compact", "aria-label": "Change provider", "aria-haspopup": "dialog" });
   providerButton.disabled = provider.disabled;
   main.querySelector(".provider-badge").disabled = provider.disabled;
-  providerButton.title = provider.disabled ? "Wait for the current task to stop" : "Choose who continues this conversation";
+  providerButton.title = "Choose who continues this conversation";
   updateProviderBadge();
   sidebar.querySelector("#provider-switch-slot").append(provider, providerButton);
   if (task && ["failed", "uncertain"].includes(task.status))
@@ -817,9 +805,14 @@ function render() {
   });
   const error = el("p", { class: "error" });
   error.textContent = state.sendError;
+  const followUps = task
+    ? state.followUps.filter((item) => item.conversationId === (task.conversationId || task.id))
+    : [];
+  const queueMessage = running || (followUps.length > 0 && task.status !== "uncertain");
+  const sendLabel = queueMessage ? "Queue follow-up" : "Send task";
   const submit = el(
     "button",
-    { type: "submit", class: "primary send", "aria-label": "Send task" },
+    { type: "submit", class: "primary send", "aria-label": sendLabel, title: sendLabel },
     composerIcon("send"),
   );
   if (state.busy) {
@@ -832,11 +825,7 @@ function render() {
     state.busy ||
     Boolean(uncertain) ||
     state.connection !== "live" ||
-    !runner.value ||
-    Boolean(
-      task &&
-      !["completed", "failed", "cancelled", "uncertain"].includes(task.status),
-    );
+    !runner.value;
   const sendBlocked = submit.disabled;
   const updateSubmit = () => {
     submit.disabled = sendBlocked || !prompt.value.trim();
@@ -882,8 +871,6 @@ function render() {
     },
   );
   attach.append(composerIcon("plus"));
-  const running =
-    task && ["queued", "running", "waiting-approval"].includes(task.status);
   const stop = running
     ? button("", () => post("stop", { id: task.id }), {
         class: "composer-icon stop-button",
@@ -892,7 +879,6 @@ function render() {
       })
     : null;
   stop?.append(composerIcon("stop"));
-  if (running) submit.hidden = true;
   const form = el(
     "form",
     {
@@ -932,7 +918,7 @@ function render() {
           const accepted = await post("tasks", request);
           // Keep the acknowledged provider while the first state refresh is in flight.
           if (
-            accepted?.id === id &&
+            accepted?.id === id && accepted.status !== "waiting-turn" &&
             !state.tasks.some((task) => task.id === id)
           )
             state.tasks.push(accepted);
@@ -941,7 +927,19 @@ function render() {
           clearOutbox();
           state.busy = false;
           fileDrafts.set(origin, []);
-          if (state.selected === origin || state.selected === id) {
+          if (accepted?.status === "waiting-turn") {
+            if (!state.followUps.some((item) => item.id === id))
+              state.followUps.push(accepted);
+            if (state.selected === origin) {
+              const sent = new Set(request.files);
+              selectedFiles = selectedFiles.filter((file) => !sent.has(file.id));
+              const deployToggle = document.querySelector("#deploy-on-complete");
+              if (deployToggle) deployToggle.checked = false;
+            }
+            state.pendingSend = null;
+            render();
+            await sync();
+          } else if (state.selected === origin || state.selected === id) {
             const sent = new Set(request.files);
             selectedFiles = selectedFiles.filter((file) => !sent.has(file.id));
             drafts.set(id, document.querySelector("#prompt")?.value || "");
@@ -950,7 +948,7 @@ function render() {
           } else await sync();
         } catch (e) {
           state.busy = false;
-          const confirmed = state.tasks.some((t) => t.id === id);
+          const confirmed = [...state.tasks, ...state.followUps].some((t) => t.id === id);
           state.sendError = confirmed
             ? ""
             : e.message + " Check conversation history before sending again.";
@@ -962,6 +960,26 @@ function render() {
         }
       },
     },
+    followUps.length
+      ? el(
+          "section",
+          { class: "follow-up-queue", "aria-label": "Queued follow-ups" },
+          el("strong", {}, task.status === "uncertain" ? "Queue paused" : "Queued follow-ups"),
+          el("ol", {}, ...followUps.map((item) =>
+            el("li", {},
+              el("span", { title: item.prompt }, item.prompt),
+              button("Remove", async () => {
+                try {
+                  await post("follow-ups/remove", { id: item.id });
+                } catch (err) {
+                  state.sendError = err.message;
+                }
+                await sync();
+              }, { type: "button", "aria-label": "Remove queued follow-up" }),
+            ),
+          )),
+        )
+      : null,
     prompt,
     el(
       "div",
@@ -1241,7 +1259,7 @@ async function sync() {
       }
       const id = localStorage.getItem("workspace.pending");
       if (id) {
-        let received = state.tasks.find((t) => t.id === id);
+        let received = [...state.tasks, ...state.followUps].find((t) => t.id === id);
         if (!received) {
           try {
             received = (await api("task?id=" + encodeURIComponent(id))).task;
@@ -1251,14 +1269,18 @@ async function sync() {
           clearOutbox();
           state.sendError = "";
           if (!state.selected) {
-            state.tasks.push(received);
-            setSelected(id);
+            if (received.status === "waiting-turn" || received.status === "removed-follow-up")
+              setSelected(received.queuedAfter);
+            else {
+              state.tasks.push(received);
+              setSelected(id);
+            }
           }
         }
       }
       if (
         state.pendingSend &&
-        state.tasks.some((t) => t.id === state.pendingSend.id)
+        [...state.tasks, ...state.followUps].some((t) => t.id === state.pendingSend.id)
       )
         state.pendingSend = null;
       state.refreshError = "";

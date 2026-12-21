@@ -100,7 +100,7 @@ export class Store {
   tasks() {
     return this.db
       .prepare(
-        "SELECT id FROM tasks WHERE status IN ('queued','running','waiting-approval') OR id IN (SELECT id FROM tasks ORDER BY created DESC LIMIT 200) ORDER BY created DESC",
+        "SELECT id FROM tasks WHERE status IN ('queued','running','waiting-approval') OR id IN (SELECT id FROM tasks WHERE status NOT IN ('waiting-turn','removed-follow-up') ORDER BY created DESC LIMIT 200) ORDER BY created DESC",
       )
       .all()
       .map((row) => this.task(row.id));
@@ -138,7 +138,7 @@ export class Store {
     while (
       (child = this.db
         .prepare(
-          "SELECT id FROM tasks WHERE json_extract(payload,'$.previous')=? ORDER BY created DESC LIMIT 1",
+          "SELECT id FROM tasks WHERE status NOT IN ('waiting-turn','removed-follow-up') AND json_extract(payload,'$.previous')=? ORDER BY created DESC LIMIT 1",
         )
         .get(id))
     ) {
@@ -148,7 +148,55 @@ export class Store {
     }
     return id;
   }
-  add(task) {
+  followUps() {
+    return this.db
+      .prepare(
+        "SELECT id FROM tasks WHERE status='waiting-turn' ORDER BY rowid",
+      )
+      .all()
+      .map(({ id }) => this.task(id));
+  }
+  removeFollowUp(id) {
+    return (
+      this.db
+        .prepare(
+          "UPDATE tasks SET status='removed-follow-up' WHERE id=? AND status='waiting-turn'",
+        )
+        .run(id).changes > 0
+    );
+  }
+  startFollowUp(id, previous) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const task = this.task(id);
+      if (
+        task?.status !== "waiting-turn" ||
+        previous.id !== this.head(task.conversationId) ||
+        !["completed", "failed", "cancelled"].includes(
+          this.task(previous.id)?.status,
+        )
+      ) {
+        this.db.exec("COMMIT");
+        return null;
+      }
+      this.patchTask(id, { previous: previous.id });
+      this.status(id, "queued");
+      this.setHead(task.conversationId, id);
+      this.db.exec("COMMIT");
+      return this.task(id);
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  setHead(root, id) {
+    this.db
+      .prepare(
+        "INSERT INTO heads VALUES(?,?) ON CONFLICT(root) DO UPDATE SET head=excluded.head",
+      )
+      .run(root, id);
+  }
+  add(task, { followUp = false } = {}) {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       if (this.task(task.id)) {
@@ -163,15 +211,20 @@ export class Store {
         throw Error(
           "Task changed in another client. Refresh before continuing.",
         );
-      const value = { ...task, conversationId: root };
+      const value = {
+        ...task,
+        conversationId: root,
+        ...(followUp ? { queuedAfter: task.previous } : {}),
+      };
       this.db
         .prepare("INSERT INTO tasks VALUES(?,?,?,NULL,?)")
-        .run(task.id, JSON.stringify(value), "queued", Date.now());
-      this.db
-        .prepare(
-          "INSERT INTO heads VALUES(?,?) ON CONFLICT(root) DO UPDATE SET head=excluded.head",
-        )
-        .run(root, task.id);
+        .run(
+          task.id,
+          JSON.stringify(value),
+          followUp ? "waiting-turn" : "queued",
+          Date.now(),
+        );
+      if (!followUp) this.setHead(root, task.id);
       this.db.exec("COMMIT");
       return true;
     } catch (e) {

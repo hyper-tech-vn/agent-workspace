@@ -15,7 +15,7 @@ async function until(fn) {
   }
   throw Error("Timed out waiting for fixture state");
 }
-test("authenticated one-use pairing, hub restart and duplicate dispatch execute one native task", async () => {
+test("authenticated one-use pairing, hub restart preserves FIFO follow-ups without duplicate native runs", async () => {
   const root = await mkdtemp(join(tmpdir(), "workspace-transport-")),
     bin = join(root, "bin"),
     children = [];
@@ -25,9 +25,10 @@ import fs from 'node:fs';
 if(process.argv.includes('--version')){console.log('fixture 1');process.exit(0);}
 if(process.argv.includes('app-server'))process.exit(0);
 let prompt='';for await(const chunk of process.stdin)prompt+=chunk;
+const firstRun = !fs.existsSync(process.env.FIXTURE_CALLS);
 fs.appendFileSync(process.env.FIXTURE_CALLS,'1\\n');
 console.log(JSON.stringify({type:'thread.started',thread_id:'native-fixture'}));
-await new Promise(r=>setTimeout(r,6500));
+if(firstRun) await new Promise(r=>setTimeout(r,6500));
 console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'FIXTURE_DONE'}}));
 console.log(JSON.stringify({type:'turn.completed',usage:{}}));
 `;
@@ -125,11 +126,52 @@ console.log(JSON.stringify({type:'turn.completed',usage:{}}));
       const d = await (await api("task?id=" + task.id)).json();
       return d.task?.status === "running";
     });
+    const queued = [
+      "first follow-up",
+      "remove this follow-up",
+      "second follow-up",
+    ].map((prompt) => ({
+      ...task,
+      id: crypto.randomUUID(),
+      prompt,
+      previous: task.id,
+    }));
+    for (const next of queued) {
+      const response = await api("tasks", next);
+      assert.equal(response.status, 202);
+      assert.equal((await response.json()).status, "waiting-turn");
+    }
+    const [first, removed, second] = queued;
+    const state = await (await api("state")).json();
+    assert.deepEqual(
+      state.followUps.map((item) => item.id),
+      queued.map((item) => item.id),
+    );
+    assert.equal(
+      (await api("follow-ups/remove", { id: removed.id })).status,
+      200,
+    );
+    assert.equal((await readFile(join(root, "calls"), "utf8")).trim(), "1");
     runner.kill("SIGTERM");
-    await new Promise(r=>runner.once("exit",r));
-    runner=start("server/runner.mjs",["--protocol","print","--hub",origin,"--workspace",root,"--state",join(root,"runner")]);
-    await until(async()=>{const s=await(await api("state")).json();return s.runners.some(r=>r.online);});
-    assert.notEqual((await(await api("task?id="+task.id)).json()).task.status,"uncertain");
+    await new Promise((r) => runner.once("exit", r));
+    runner = start("server/runner.mjs", [
+      "--protocol",
+      "print",
+      "--hub",
+      origin,
+      "--workspace",
+      root,
+      "--state",
+      join(root, "runner"),
+    ]);
+    await until(async () => {
+      const s = await (await api("state")).json();
+      return s.runners.some((r) => r.online);
+    });
+    assert.notEqual(
+      (await (await api("task?id=" + task.id)).json()).task.status,
+      "uncertain",
+    );
     hub.kill("SIGTERM");
     await new Promise((r) => hub.once("exit", r));
     hub = start("server/hub.mjs");
@@ -141,7 +183,20 @@ console.log(JSON.stringify({type:'turn.completed',usage:{}}));
         return false;
       }
     });
-    assert.equal((await readFile(join(root, "calls"), "utf8")).trim(), "1");
+    const completed = await until(async () => {
+      const result = await (await api("task?id=" + second.id)).json();
+      return result.task?.status === "completed" && result;
+    });
+    assert.deepEqual(
+      completed.history.map(({ task }) => task.id),
+      [task.id, first.id, second.id],
+    );
+    assert.equal(
+      (await readFile(join(root, "calls"), "utf8")).trim(),
+      "1\n1\n1",
+    );
+    assert.equal((await api("tasks", second)).status, 200);
+    assert.deepEqual((await (await api("state")).json()).followUps, []);
     const detail = await (await api("task?id=" + task.id)).json();
     assert.equal(
       detail.events.filter((e) => e.event.type === "message").length,

@@ -18,7 +18,7 @@ const until = async (fn) => {
   }
   throw Error("Fixture timeout");
 };
-test("new tasks default full access; stopped turns may change permissions without losing conversation ownership", async () => {
+test("new tasks default full access; queued turns may change permissions without losing conversation ownership", async () => {
   const root = await mkdtemp(join(tmpdir(), "brain-permissions-")),
     probe = createServer();
   await new Promise((r) => probe.listen(0, "127.0.0.1", r));
@@ -85,7 +85,10 @@ test("new tasks default full access; stopped turns may change permissions withou
       previous: task.id,
       mode: "read-only",
     };
-    assert.equal((await api("tasks", next)).status, 409);
+    const queued = await api("tasks", next);
+    assert.equal(queued.status, 202);
+    assert.equal((await queued.json()).status, "waiting-turn");
+    assert.equal(messages.some((m) => m.type === "task" && m.task.id === next.id), false);
     ws.send(
       JSON.stringify({
         type: "events",
@@ -103,7 +106,7 @@ test("new tasks default full access; stopped turns may change permissions withou
       }),
     );
     await until(() => store.task(task.id)?.status === "completed");
-    assert.equal((await api("tasks", next)).status, 202);
+    assert.equal((await api("tasks", next)).status, 200);
     const continuation = await until(() =>
       messages.find((m) => m.type === "task" && m.task.id === next.id),
     );

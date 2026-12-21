@@ -163,6 +163,34 @@ function dispatch(task) {
   const runner = runners.get(task.runner);
   if (runner) send(runner.socket, { type: "task", task });
 }
+const activeTurnStatuses = ["queued", "running", "waiting-approval"];
+function dispatchFollowUps() {
+  const seen = new Set();
+  for (const task of store.followUps()) {
+    if (seen.has(task.conversationId)) continue;
+    seen.add(task.conversationId);
+    const runner = runners.get(task.runner);
+    if (
+      runner?.owner !== task.owner ||
+      !runner.providers.some((provider) => provider.id === task.provider)
+    )
+      continue;
+
+    const head = store.task(store.head(task.conversationId));
+    if (!head) continue;
+    const fallback = continueAfterQuota(store, head, runner);
+    if (fallback) {
+      dispatch(fallback);
+      notify();
+      continue;
+    }
+    const next = store.startFollowUp(task.id, head);
+    if (next) {
+      dispatch(next);
+      notify();
+    }
+  }
+}
 const extra = new HubExtra({
   state: stateDirectory,
   store,
@@ -302,6 +330,7 @@ const server = createServer(async (req, res) => {
             routing: savedPolicy(store, actor, r.id),
           })),
         tasks: store.tasks().filter((t) => owns(t, actor)),
+        followUps: store.followUps().filter((t) => owns(t, actor)),
       });
     if (url.pathname === "/api/pair" && req.method === "POST") {
       if (!limit("pair:" + req.socket.remoteAddress))
@@ -378,7 +407,8 @@ const server = createServer(async (req, res) => {
           old.runner !== data.runner ||
           old.mode !== data.mode ||
           Boolean(old.deploy) !== (data.deploy === true) ||
-          (old.previous || null) !== (data.previous || null) ||
+          (old.queuedAfter || old.previous || null) !==
+            (data.previous || null) ||
           (old.project || null) !== (data.project || null) ||
           JSON.stringify((old.files || []).map((f) => f.id)) !==
             JSON.stringify(
@@ -390,13 +420,14 @@ const server = createServer(async (req, res) => {
           });
         return json(res, 200, old);
       }
+      const previous = data.previous ? store.task(data.previous) : null;
       if (data.previous) {
-        const previous = store.task(data.previous);
         if (
           !previous ||
           !owns(previous, actor) ||
           previous.runner !== data.runner ||
           ![
+            ...activeTurnStatuses,
             "completed",
             "failed",
             "cancelled",
@@ -405,10 +436,16 @@ const server = createServer(async (req, res) => {
         )
           return json(res, 409, {
             error:
-              "Wait for the current run to stop; continuation keeps its runner",
+              "Continuation requires the same runner and a recoverable task",
           });
       }
-      const previous = data.previous ? store.task(data.previous) : null;
+      const followUp =
+        previous &&
+        previous.status !== "uncertain" &&
+        (activeTurnStatuses.includes(previous.status) ||
+          store
+            .followUps()
+            .some((task) => task.conversationId === previous.conversationId));
       const project = previous?.project || data.project || null;
       if (project && !runner.projects?.some((p) => p.id === project))
         return json(res, 400, { error: "Select a configured repository" });
@@ -447,11 +484,12 @@ const server = createServer(async (req, res) => {
         routing: savedPolicy(store, actor, data.runner),
       };
       try {
-        store.add(task);
+        store.add(task, { followUp });
       } catch (error) {
         return json(res, 409, { error: error.message });
       }
-      dispatch(task);
+      if (followUp) dispatchFollowUps();
+      else dispatch(task);
       notify();
       return json(res, 202, store.task(task.id));
     }
@@ -494,6 +532,16 @@ const server = createServer(async (req, res) => {
           ? store.get("checkpoint:" + task.conversationId)
           : null,
       });
+    }
+    if (url.pathname === "/api/follow-ups/remove" && req.method === "POST") {
+      const { id } = await input(req);
+      if (!owns(store.task(id), actor))
+        return json(res, 404, { error: "Follow-up not found" });
+      if (!store.removeFollowUp(id))
+        return json(res, 409, { error: "Follow-up is no longer queued" });
+      dispatchFollowUps();
+      notify();
+      return json(res, 200, { ok: true });
     }
     if (url.pathname === "/api/stop" && req.method === "POST") {
       const { id } = await input(req),
@@ -571,6 +619,7 @@ function accept(entry, token) {
       ["queued", "running", "waiting-approval"].includes(task.status)
     )
       dispatch(task);
+  dispatchFollowUps();
   notify();
 }
 const wss = new WebSocketServer({
@@ -722,12 +771,14 @@ wss.on("connection", (socket, req) => {
           const next = continueAfterQuota(store, task, runner);
           if (next) dispatch(next);
         }
+        dispatchFollowUps();
         if (message.rows.length) notify();
       }
       if (message.type === "receipt") {
         const task = store.task(message.id);
         if (task?.runner === runner.id && owns(task, runner.owner)) {
           store.status(task.id, message.status, message.nativeId);
+          dispatchFollowUps();
           notify();
         }
       }
@@ -736,6 +787,7 @@ wss.on("connection", (socket, req) => {
         if (task?.runner === runner.id && owns(task, runner.owner)) {
           store.status(task.id, "failed");
           store.event(task.id, { type: "error", text: message.reason });
+          dispatchFollowUps();
           notify();
         }
       }
@@ -764,6 +816,7 @@ const recovery = setInterval(() => {
       }
     }
   }
+  dispatchFollowUps();
 }, 10000);
 server.listen(port, host, () =>
   console.log(`Agent Workspace: ${origin.origin}`),

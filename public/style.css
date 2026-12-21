@@ -1051,3 +1051,25 @@ main { background:radial-gradient(ellipse at 85% 0%,var(--workspace-glow),transp
 .answer-table .align-center { text-align:center; }
 .answer-table .align-right { text-align:right; }
 @media(max-width:700px) { .answer-table th,.answer-table td { padding:10px 12px; } }
+
+.follow-up-queue {
+  padding: 0.5rem;
+  min-width: 0;
+}
+.follow-up-queue ol {
+  margin: 0.25rem 0 0;
+  padding-inline-start: 1.5rem;
+  max-height: 8rem;
+  overflow: auto;
+}
+.follow-up-queue li > span {
+  display: inline-block;
+  max-width: calc(100% - 6rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.follow-up-queue li > button {
+  margin-inline-start: 0.5rem;
+}
