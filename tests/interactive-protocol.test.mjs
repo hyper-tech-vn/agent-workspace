@@ -16,6 +16,8 @@ for await(const line of createInterface({input:process.stdin})){
  else if(r.method==='turn/start' && r.params.input?.[0]?.text==='QUEUE_FIXTURE'){
    if(turn) process.exit(4);
    turn='initial';
+   send({method:'item/agentMessage/delta',params:{threadId:'codex-fixture',itemId:'initial-answer',delta:'First'}});
+   send({method:'item/agentMessage/delta',params:{threadId:'codex-fixture',itemId:'initial-answer',delta:' message'}});
    send({id:r.id,result:{turn:{id:turn}}});
  }
  else if(r.method==='thread/queue/add'){
@@ -26,6 +28,8 @@ for await(const line of createInterface({input:process.stdin})){
    turn='follow-up';
    send({method:'turn/started',params:{threadId:'codex-fixture',turn:{id:turn}}});
    send({method:'item/completed',params:{threadId:'codex-fixture',item:{id:'follow-up-input',type:'userMessage',clientId}}});
+   send({method:'item/agentMessage/delta',params:{threadId:'codex-fixture',itemId:'follow-up-answer',delta:'FOLLOW_UP'}});
+   send({method:'item/agentMessage/delta',params:{threadId:'codex-fixture',itemId:'follow-up-answer',delta:'_RAN'}});
    send({method:'item/completed',params:{threadId:'codex-fixture',item:{id:'follow-up-answer',type:'agentMessage',text:'FOLLOW_UP_RAN'}}});
    send({method:'turn/completed',params:{threadId:'codex-fixture',turn:{id:turn,status:'completed'}}});
  }
@@ -209,10 +213,16 @@ test("native Codex queues a follow-up on the active thread and streams its turn 
     assert.deepEqual(acknowledgement, {
       queuedSubmissionId: "native-submission",
     });
-    assert.ok(
-      events.some(
-        (event) => event.type === "message" && event.text === "FOLLOW_UP_RAN",
-      ),
+    assert.equal(
+      events
+        .filter((event) => event.type === "delta")
+        .map((event) => event.text)
+        .join(""),
+      "First message\n\nFOLLOW_UP_RAN",
+    );
+    assert.equal(
+      events.some((event) => event.type === "message"),
+      false,
     );
   } finally {
     process.env.PATH = oldPath;
