@@ -346,7 +346,7 @@ function render() {
     if (!dialog.open) dialog.showModal();
   }
   for (const [dialog, title, description, body] of [
-    [workspaceInfo, "Workspace", "Where this conversation runs", workspaceBody],
+    [workspaceInfo, "Workspace", "Current workspace", workspaceBody],
     [
       preferences,
       "Account & settings",
@@ -1057,7 +1057,7 @@ function render() {
       ? el(
           "p",
           { class: "workspace-lock-note" },
-          "This conversation keeps its runner and repository.",
+          "The workspace stays fixed for this conversation.",
         )
       : null,
   );
