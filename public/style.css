@@ -738,3 +738,10 @@ dialog input {
   .agent-message-header .copy { opacity:1; min-height:32px; }
   .answer-list { padding-inline-start:22px; }
 }
+
+/* Long prompts/checkpoints cannot turn the transcript into a horizontal scroller. */
+.messages { min-width:0; overflow-x:hidden; overflow-y:auto; }
+.chat-turn, .transcript-extra, .agent-message, .answer, .user-message { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+.transcript-extra pre { white-space:pre-wrap; overflow-wrap:anywhere; max-width:100%; max-height:280px; overflow-y:auto; }
+.turn-handoffs { overflow-wrap:anywhere; }
+.code-block { min-width:0; max-width:100%; }
