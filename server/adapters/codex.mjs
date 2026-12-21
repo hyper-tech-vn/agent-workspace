@@ -3,7 +3,11 @@ import { nativeQuotaFailure } from "../provider-routing.mjs";
 import { preapprovedTaskTool } from "./trusted-tools.mjs";
 import { codexUsage } from "../usage.mjs";
 import { Rpc } from "./rpc.mjs";
-export async function codexTurn(task, cwd, { emit, approval, signal, mcp }) {
+export async function codexTurn(
+  task,
+  cwd,
+  { emit, approval, signal, mcp, receiveFollowUp },
+) {
   const allMcp = {
     ...(arguments[2].sharedMcp || {}),
     ...(mcp ? { brain: mcp } : {}),
@@ -19,9 +23,36 @@ export async function codexTurn(task, cwd, { emit, approval, signal, mcp }) {
     threadId = task.nativeId,
     turnId,
     replaying = false,
-    settled = false;
+    settled = false,
+    receiveTimer,
+    drainTimer,
+    lastOutcome;
+  const followUps = new Set();
+  let sendingFollowUp = false;
+  let waitForDrain;
+
   const streamed = new Set();
   const result = new Promise((resolve, reject) => {
+    waitForDrain = () => {
+      clearTimeout(drainTimer);
+      if (!lastOutcome || settled) return;
+      if (
+        lastOutcome.status !== "completed" ||
+        (!sendingFollowUp && !followUps.size)
+      ) {
+        settled = true;
+        resolve(lastOutcome);
+        return;
+      }
+      drainTimer = setTimeout(() => {
+        settled = true;
+        reject(
+          Error(
+            "Codex did not start the accepted follow-up; reconcile the native queue",
+          ),
+        );
+      }, 15000);
+    };
     rpc.on("closed", () => {
       if (!settled) {
         settled = true;
@@ -51,7 +82,18 @@ export async function codexTurn(task, cwd, { emit, approval, signal, mcp }) {
         });
       if (replaying) return;
       if (p.threadId && p.threadId !== threadId) return;
-      if (row.method === "turn/started") turnId = p.turn?.id;
+      if (row.method === "turn/started") {
+        clearTimeout(drainTimer);
+        lastOutcome = null;
+        turnId = p.turn?.id;
+      }
+      if (
+        ["item/started", "item/completed"].includes(row.method) &&
+        p.item?.type === "userMessage" &&
+        followUps.delete(p.item.clientId)
+      ) {
+        emit({ type: "activity", text: "Codex started the queued follow-up" });
+      }
       if (row.method === "item/agentMessage/delta") {
         streamed.add(p.itemId);
         emit({ type: "delta", text: p.delta || "" });
@@ -76,9 +118,8 @@ export async function codexTurn(task, cwd, { emit, approval, signal, mcp }) {
           text: (p.item.aggregatedOutput || "").slice(-12000),
         });
       if (row.method === "turn/completed" && !settled) {
-        settled = true;
         const t = p.turn;
-        resolve({
+        lastOutcome = {
           status:
             t?.status === "completed"
               ? "completed"
@@ -88,7 +129,8 @@ export async function codexTurn(task, cwd, { emit, approval, signal, mcp }) {
           nativeId: threadId,
           error: t?.error?.message,
           ...nativeQuotaFailure("codex", t?.error),
-        });
+        };
+        waitForDrain();
       }
     });
   });
@@ -243,8 +285,57 @@ export async function codexTurn(task, cwd, { emit, approval, signal, mcp }) {
       },
     });
     turnId = started.turn?.id;
+    if (receiveFollowUp && !settled) {
+      void rpc.call("thread/queue/list", { threadId, limit: 1 }, 2000).then(
+        () => {
+          if (settled || signal.aborted) return;
+          emit({ type: "native-queue-ready" });
+          receiveTimer = setInterval(async () => {
+            if (settled || signal.aborted || sendingFollowUp || lastOutcome)
+              return;
+            const request = receiveFollowUp();
+            if (!request) return;
+            const { requestId, prompt, acknowledge } = request;
+            sendingFollowUp = true;
+            followUps.add(requestId);
+            try {
+              const { queuedSubmission } = await rpc.call(
+                "thread/queue/add",
+                {
+                  threadId,
+                  clientUserMessageId: requestId,
+                  input: [{ type: "text", text: prompt }],
+                },
+                10000,
+              );
+              if (
+                !queuedSubmission?.id ||
+                queuedSubmission.clientUserMessageId !== requestId
+              )
+                throw Error(
+                  "Codex did not return a receipt for this follow-up",
+                );
+              emit({
+                type: "activity",
+                text: "Queued in Codex: " + prompt.slice(0, 500),
+              });
+              acknowledge({ queuedSubmissionId: queuedSubmission.id });
+            } catch (error) {
+              followUps.delete(requestId);
+              acknowledge({ error: error.message });
+            } finally {
+              sendingFollowUp = false;
+              if (!settled) waitForDrain();
+            }
+          }, 100);
+        },
+        () => {},
+      );
+    }
     return await result;
   } finally {
+    clearInterval(receiveTimer);
+    clearTimeout(drainTimer);
     signal.removeEventListener("abort", abort);
     settled = true;
     rpc.close();

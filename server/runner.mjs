@@ -439,19 +439,48 @@ async function recover() {
     checking = false;
   }
 }
+async function queueNativeFollowUp({ id, requestId, prompt }) {
+  const task = store.task(id);
+  if (
+    config.protocol === "print" ||
+    task?.provider !== "codex" ||
+    !["running", "waiting-approval"].includes(task.status)
+  )
+    throw Error("Native Codex queue is unavailable for this turn");
+  const requestKey = "native-queue-request:" + id;
+  const receiptKey = "native-queue-receipt:" + requestId;
+  const expires = Date.now() + 5000;
+  store.pruneExpired("native-queue-request");
+  store.pruneExpired("native-queue-receipt");
+  if (!store.claim(requestKey, { requestId, prompt, expires }))
+    throw Error("A follow-up is already being sent to Codex");
+  while (Date.now() < expires + 12000) {
+    const receipt = store.take(receiptKey);
+    if (receipt) {
+      if (receipt.error) throw Error(receipt.error);
+      return { queuedSubmissionId: receipt.queuedSubmissionId };
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw Error(
+    "Codex did not acknowledge the follow-up. Check the native thread before retrying.",
+  );
+}
 async function control(message) {
   try {
-    await refreshBindings();
+    if (message.action !== "native-follow-up") await refreshBindings();
     const result =
-      message.action === "profile"
-        ? await syncProfile()
-        : await runnerAction(
-            config,
-            store,
-            message.action,
-            message.args || {},
-            { onConnectionsChanged: publishProjects },
-          );
+      message.action === "native-follow-up"
+        ? await queueNativeFollowUp(message.args)
+        : message.action === "profile"
+          ? await syncProfile()
+          : await runnerAction(
+              config,
+              store,
+              message.action,
+              message.args || {},
+              { onConnectionsChanged: publishProjects },
+            );
     const token = store.get("hub:" + hub.origin)?.token;
     const url = new URL("/runner/control-result", hub);
     url.searchParams.set("id", message.id);
