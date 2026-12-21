@@ -6,18 +6,32 @@ const setText = (node, text) => {
 export function turnPresentation(task, events = []) {
   let answer = "",
     lastText = -1,
-    lastActivity = -1;
+    lastActivity = -1,
+    legacyCodexBoundary = false;
   const activities = [],
     artifacts = [],
     handoffs = [];
   for (const row of events) {
     const e = row.event,
       seq = row.seq || 0;
+    // Older Codex workers omitted message IDs. Keep text adjacent within a stream
+    // and recover a paragraph break at known tool or approval boundaries.
+    if (task.provider === "codex" && (
+      e.type === "tool-result" ||
+      e.type === "approval-resolved" ||
+      (e.type === "activity" && e.text === "Codex started the queued follow-up")
+    )) legacyCodexBoundary = true;
     if (e.type === "delta") {
-      answer += e.text || "";
+      const text = e.text || "";
+      if (legacyCodexBoundary && !e.itemId && answer && text.trim() &&
+          !(answer.slice(-2) + text.slice(0, 2)).includes("\n\n"))
+        answer += "\n\n";
+      if (text.trim()) legacyCodexBoundary = false;
+      answer += text;
       lastText = seq;
     }
     if (e.type === "message") {
+      legacyCodexBoundary = false;
       answer = e.replace
         ? e.text || ""
         : answer + (answer ? "\n\n" : "") + (e.text || "");

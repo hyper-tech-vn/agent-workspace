@@ -138,3 +138,24 @@ test("table pipes can be escaped; fences and incomplete separators remain text",
   const block = richBlocks("| A |\n| - |\n| <img src=x onerror=alert(1)> |")[0];
   assert.equal(block.rows[0][0], "<img src=x onerror=alert(1)>");
 });
+
+test("legacy Codex reconnects separate progress after tools without splitting streamed words", () => {
+  const rows = [
+    { type: "delta", text: "Checking" },
+    { type: "delta", text: " the build." },
+    { type: "tool-result", tool: "command", exitCode: 0 },
+    { type: "delta", text: "Deploy" },
+    { type: "delta", text: "ment succeeded." },
+    { type: "approval-resolved" },
+    { type: "delta", itemId: "known", text: "\n\nVerifying production." },
+  ].map((event, index) => ({ seq: index + 1, event }));
+  const { answer } = turnPresentation(
+    { provider: "codex", status: "running" },
+    rows,
+  );
+  assert.deepEqual(richBlocks(answer), [
+    { type: "text", text: "Checking the build." },
+    { type: "text", text: "Deployment succeeded." },
+    { type: "text", text: "Verifying production." },
+  ]);
+});

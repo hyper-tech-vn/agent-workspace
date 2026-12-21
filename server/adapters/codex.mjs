@@ -32,6 +32,7 @@ export async function codexTurn(
   let waitForDrain;
 
   const streamed = new Set();
+  let emittedText = false;
   const result = new Promise((resolve, reject) => {
     waitForDrain = () => {
       clearTimeout(drainTimer);
@@ -93,19 +94,26 @@ export async function codexTurn(
         followUps.delete(p.item.clientId)
       ) {
         emit({ type: "activity", text: "Codex started the queued follow-up" });
-        emit({ type: "delta", text: "\n\n" });
       }
-      if (row.method === "item/agentMessage/delta") {
-        streamed.add(p.itemId);
-        emit({ type: "delta", text: p.delta || "" });
+      if (row.method === "item/agentMessage/delta" && p.delta) {
+        const beginsMessage = p.itemId && !streamed.has(p.itemId);
+        if (p.itemId) streamed.add(p.itemId);
+        emit({
+          type: "delta",
+          itemId: p.itemId,
+          text: beginsMessage && emittedText ? "\n\n" + p.delta : p.delta,
+        });
+        emittedText = true;
       }
       if (
         row.method === "item/completed" &&
         p.item?.type === "agentMessage" &&
         !streamed.has(p.item.id) &&
         p.item.text
-      )
+      ) {
         emit({ type: "message", text: p.item.text });
+        emittedText = true;
+      }
       if (row.method === "item/started" && p.item?.type === "commandExecution")
         emit({ type: "activity", text: "Running native command" });
       if (
