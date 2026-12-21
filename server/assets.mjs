@@ -14,6 +14,7 @@ const names = [
   "usage.js",
   "profile.js",
   "recovery.js",
+  "chat-stream.js",
 ];
 export async function loadAssets(directory) {
   const entries = await Promise.all(
