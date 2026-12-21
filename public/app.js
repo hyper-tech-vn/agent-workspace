@@ -46,8 +46,6 @@ let syncRetryTimer,
   syncFailures = 0,
   nextSyncAt = 0;
 let agentDetailsOpen = false;
-let workspaceControlsOpen =
-  localStorage.getItem("workspace.controls.open") === "true";
 const drafts = new Map();
 const fileDrafts = new Map();
 let selectedFiles = [],
@@ -285,6 +283,8 @@ function render() {
       document.querySelector("#mode")?.dataset.chat === (state.selected || "")
         ? document.querySelector("#mode").value
         : undefined;
+  const reopenWorkspace = document.querySelector("#workspace-dialog")?.open;
+  const reopenPreferences = document.querySelector("#preferences-dialog")?.open;
   root.replaceChildren();
   const task = state.tasks.find((t) => t.id === state.selected),
     detail = state.detail;
@@ -328,37 +328,116 @@ function render() {
       ),
     );
   }
-  const workspaceInfo = el(
-    "details",
-    {
-      class: "sidebar-workspace",
-      "aria-label": "Workspace configuration",
-    },
-    el(
-      "summary",
-      {},
-      el("span", {}, "Workspace & settings"),
+  const workspaceInfo = el("dialog", {
+    id: "workspace-dialog",
+    class: "panel-dialog workspace-settings-dialog",
+    "aria-label": "Workspace settings",
+  });
+  const preferences = el("dialog", {
+    id: "preferences-dialog",
+    class: "panel-dialog workspace-settings-dialog",
+    "aria-label": "Account and settings",
+  });
+  const workspaceBody = el("div", { class: "workspace-sheet-body" });
+  const preferencesBody = el("div", { class: "workspace-sheet-body" });
+  function showSheet(dialog) {
+    setSidebarOpen(false);
+    if (!dialog.open) dialog.showModal();
+  }
+  for (const [dialog, title, description, body] of [
+    [workspaceInfo, "Workspace", "Where this conversation runs", workspaceBody],
+    [
+      preferences,
+      "Account & settings",
+      "Provider account and app preferences",
+      preferencesBody,
+    ],
+  ]) {
+    dialog.append(
+      el(
+        "header",
+        { class: "workspace-sheet-header" },
+        el("div", {}, el("h2", {}, title), el("p", {}, description)),
+        button("×", () => dialog.close(), {
+          "aria-label": "Close " + title,
+          class: "sheet-close",
+        }),
+      ),
+      body,
+    );
+    dialog.addEventListener("click", (event) => {
+      if (event.target !== dialog) return;
+      const bounds = dialog.getBoundingClientRect();
+      if (
+        event.clientX < bounds.left ||
+        event.clientX > bounds.right ||
+        event.clientY < bounds.top ||
+        event.clientY > bounds.bottom
+      )
+        dialog.close();
+    });
+    dialog.addEventListener("close", () =>
+      document
+        .querySelector("main .sidebar-toggle")
+        ?.focus({ preventScroll: true }),
+    );
+  }
+  const workspaceName = el(
+    "strong",
+    {},
+    task?.project || oldProject || "Choose workspace",
+  );
+  const workspaceMeta = el("small", {}, "Runner · Permissions");
+  const workspaceCard = button(
+    [
+      el("span", { class: "workspace-card-icon", "aria-hidden": "true" }, "▣"),
       el(
         "span",
-        { class: "workspace-summary-context" },
-        task?.project || "Configure",
+        { class: "workspace-card-copy" },
+        workspaceName,
+        workspaceMeta,
       ),
+      el(
+        "span",
+        { class: "workspace-card-chevron", "aria-hidden": "true" },
+        "›",
+      ),
+    ],
+    () => showSheet(workspaceInfo),
+    { class: "workspace-card", "aria-label": "Workspace settings" },
+  );
+  const dock = el(
+    "div",
+    { class: "sidebar-dock" },
+    workspaceCard,
+    button(
+      [
+        el("span", { "aria-hidden": "true" }, "⚙︎"),
+        el("span", {}, "Account & settings"),
+      ],
+      () => showSheet(preferences),
+      { class: "sidebar-settings-link" },
     ),
   );
-  workspaceInfo.open = workspaceControlsOpen;
-  workspaceInfo.addEventListener("toggle", () => {
-    workspaceControlsOpen = workspaceInfo.open;
-    localStorage.setItem(
-      "workspace.controls.open",
-      String(workspaceControlsOpen),
-    );
-  });
-  sidebar.append(chatList, workspaceInfo);
+  sidebar.append(chatList, dock);
   const sidebarPreferences = el(
     "div",
     { class: "sidebar-preferences" },
-    button("Settings", () => openSettings(api, post, state.runners, sync)),
-    button("Connect a runner", pair),
+    el("h3", {}, "App preferences"),
+    el(
+      "div",
+      { class: "appearance-field" },
+      el("span", {}, "Appearance"),
+      appearanceNote(),
+    ),
+    button("Provider routing", () => {
+      preferences.close();
+      openSettings(api, post, state.runners, sync);
+    }),
+    button("Connect a runner", () => {
+      preferences.close();
+      pair();
+    }),
     state.archiveUrl
       ? el(
           "a",
@@ -376,7 +455,6 @@ function render() {
       { class: "muted" },
       `${state.runners.filter((r) => r.online).length} runners online`,
     ),
-    themePicker(),
   );
   const account = state.accountLabel || state.owner || "Local owner";
   sidebar.append(
@@ -399,7 +477,7 @@ function render() {
         el("small", {}, "Signed in"),
       ),
       button(
-        "↪",
+        "↪︎",
         async () => {
           await post("logout", {});
           clearOutbox();
@@ -435,7 +513,10 @@ function render() {
         "aria-label": "Toggle sidebar",
       }),
       el("strong", {}, title),
-      el("span", { class: "provider-badge", "aria-label": "Current provider" }),
+      el("span", {
+        class: "provider-badge",
+        "aria-label": "Provider for next message",
+      }),
       el(
         "span",
         { class: "connection " + state.connection },
@@ -574,6 +655,14 @@ function render() {
   const provider = select("Agent", [], null);
   provider.id = "provider";
   provider.dataset.chat = state.selected || "";
+  function updateProviderBadge() {
+    const badge = main.querySelector(".provider-badge");
+    const name = provider.selectedOptions[0]?.textContent || "Agent";
+    badge.textContent =
+      (task && task.provider !== provider.value ? "Next: " : "") + name;
+    badge.title =
+      "Next message: " + name + ". Native sessions start when you send.";
+  }
   function fillProviders() {
     provider.replaceChildren();
     const selectedRunner = state.runners.find((r) => r.id === runner.value);
@@ -583,17 +672,19 @@ function render() {
     ))
       provider.append(el("option", { value: p.id }, p.name));
     provider.value =
-      oldProvider || task?.provider || provider.options[0]?.value || "";
+      pendingForView()?.provider ||
+      oldProvider ||
+      task?.provider ||
+      provider.options[0]?.value ||
+      "";
     if (!provider.value && provider.options.length) provider.selectedIndex = 0;
     applyProviderTheme(provider.value);
-    const badge = main.querySelector(".provider-badge");
-    badge.textContent = provider.selectedOptions[0]?.textContent || "Agent";
+    updateProviderBadge();
   }
   fillProviders();
   provider.addEventListener("change", () => {
     applyProviderTheme(provider.value);
-    main.querySelector(".provider-badge").textContent =
-      provider.selectedOptions[0]?.textContent || "Agent";
+    updateProviderBadge();
   });
   runner.addEventListener("change", fillProviders);
   const project = select(
@@ -654,22 +745,21 @@ function render() {
   project.addEventListener("change", updateDeploy);
   runner.addEventListener("change", updateDeploy);
   updateDeploy();
+  provider.disabled = state.busy;
+  mode.disabled = state.busy;
   if (task) {
     runner.disabled = true;
-    provider.disabled = ![
-      "completed",
-      "failed",
-      "cancelled",
-      "uncertain",
-    ].includes(task.status);
-    mode.disabled = !["completed", "failed", "cancelled", "uncertain"].includes(
-      task.status,
-    );
+    provider.disabled =
+      state.busy ||
+      !["completed", "failed", "cancelled", "uncertain"].includes(task.status);
+    mode.disabled =
+      state.busy ||
+      !["completed", "failed", "cancelled", "uncertain"].includes(task.status);
   }
   provider.classList.add("provider-switch-select");
   provider.title = provider.disabled
     ? "Wait for the current task to stop before switching provider"
-    : "Switch provider and continue this conversation";
+    : "Choose the provider for your next message. Its native session starts when you send.";
   sidebar
     .querySelector("#provider-switch-slot")
     .append(
@@ -680,11 +770,7 @@ function render() {
           "span",
           { class: "provider-switch-heading" },
           "Agent",
-          el(
-            "small",
-            {},
-            provider.disabled ? "Task running" : "Switch provider",
-          ),
+          el("small", {}, provider.disabled ? "Task running" : "Next message"),
         ),
         provider,
       ),
@@ -772,8 +858,7 @@ function render() {
   const permissionButton = button(
     "",
     () => {
-      setSidebarOpen(true);
-      workspaceInfo.open = true;
+      showSheet(workspaceInfo);
       mode.focus();
     },
     { class: "composer-icon permission-button" },
@@ -844,7 +929,13 @@ function render() {
           };
           prompt.value = "";
           render();
-          await post("tasks", request);
+          const accepted = await post("tasks", request);
+          // Keep the acknowledged provider while the first state refresh is in flight.
+          if (
+            accepted?.id === id &&
+            !state.tasks.some((task) => task.id === id)
+          )
+            state.tasks.push(accepted);
           if (state.pendingSend?.id === id)
             state.pendingSend.acknowledged = true;
           clearOutbox();
@@ -908,7 +999,7 @@ function render() {
   const agentDetails = el(
     "details",
     { class: "agent-details" },
-    el("summary", {}, "Account, quota & tools"),
+    el("summary", {}, "Provider account & quota"),
     metering,
     el(
       "small",
@@ -920,7 +1011,22 @@ function render() {
   agentDetails.addEventListener("toggle", () => {
     agentDetailsOpen = agentDetails.open;
   });
-  workspaceInfo.append(
+  const updateWorkspaceCard = () => {
+    workspaceName.textContent =
+      project.selectedOptions[0]?.textContent || "Choose workspace";
+    workspaceMeta.textContent = [
+      runner.selectedOptions[0]?.textContent,
+      mode.selectedOptions[0]?.textContent,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    workspaceCard.title =
+      workspaceName.textContent + " · " + workspaceMeta.textContent;
+  };
+  for (const control of [runner, project, mode])
+    control.addEventListener("change", updateWorkspaceCard);
+  updateWorkspaceCard();
+  workspaceBody.append(
     el(
       "div",
       { class: "workspace-selectors" },
@@ -935,10 +1041,31 @@ function render() {
     el(
       "div",
       { class: "workspace-actions" },
-      button("Workspace", () => openWorkspace(post, runner.value)),
+      button("Files & Git", () => {
+        workspaceInfo.close();
+        openWorkspace(post, runner.value);
+      }),
       state.runners.find((r) => r.id === runner.value)?.browser
-        ? button("Browser", () => openBrowser(post, runner.value))
+        ? button("Browser", () => {
+            workspaceInfo.close();
+            openBrowser(post, runner.value);
+          })
         : null,
+    ),
+    task
+      ? el(
+          "p",
+          { class: "workspace-lock-note" },
+          "This conversation keeps its runner and repository.",
+        )
+      : null,
+  );
+  preferencesBody.append(
+    el(
+      "section",
+      { class: "settings-web-account" },
+      el("small", {}, "Web account"),
+      el("strong", {}, account),
     ),
     agentDetails,
     sidebarPreferences,
@@ -992,8 +1119,12 @@ function render() {
       tabindex: "-1",
     }),
     main,
+    workspaceInfo,
+    preferences,
   );
   syncSidebarState();
+  if (reopenWorkspace) workspaceInfo.showModal();
+  else if (reopenPreferences) preferences.showModal();
   messages.scrollTop = atBottom ? messages.scrollHeight : scroll;
   const restored = focusId && document.getElementById(focusId);
   if (restored) {
@@ -1008,29 +1139,21 @@ function applyProviderTheme(
   const allowed = ["codex", "claude", "antigravity"];
   const current = allowed.includes(provider) ? provider : "codex";
   document.documentElement.dataset.provider = current;
-  const preference = localStorage.getItem("workspace.theme") || "auto";
-  document.documentElement.dataset.theme =
-    preference === "auto" ? current : preference;
+  document.documentElement.dataset.theme = current;
+  const themeColor = document.querySelector('meta[name="theme-color"]');
+  if (themeColor)
+    themeColor.content = getComputedStyle(document.documentElement)
+      .getPropertyValue("--workspace-bg")
+      .trim();
 }
-function themePicker() {
-  const picker = select(
-    "Appearance",
-    [
-      ["auto", "Follow provider"],
-      ["neutral", "Neutral"],
-      ["codex", "Codex · Graphite"],
-      ["claude", "Claude · Warm"],
-      ["antigravity", "Antigravity · Orbit"],
-    ],
-    localStorage.getItem("workspace.theme") || "auto",
+function appearanceNote() {
+  return el(
+    "small",
+    { class: "muted" },
+    "Automatically follows the selected provider.",
   );
-  applyProviderTheme();
-  picker.addEventListener("change", () => {
-    localStorage.setItem("workspace.theme", picker.value);
-    applyProviderTheme();
-  });
-  return picker;
 }
+
 function pair() {
   const dialog = el("dialog"),
     code = el("input", {
