@@ -41,6 +41,20 @@ const definition = (name, description, properties = {}, required = []) => ({
 const exec = promisify(execFile);
 const tools = [
   definition(
+    "ask_user",
+    "Ask the owner a decision question and wait for their answer in Brain. Use this for clickable options instead of writing alternatives in chat. An answer does not replace an external approval gate.",
+    {
+      question: { type: "string", minLength: 1, maxLength: 1000 },
+      options: {
+        type: "array",
+        minItems: 2,
+        maxItems: 5,
+        items: { type: "string", minLength: 1, maxLength: 250 },
+      },
+    },
+    ["question", "options"],
+  ),
+  definition(
     "repository_catalog",
     "List every connected repository, source revision, architecture summary and dependency hints. Load current repository_context before relying on summaries.",
   ),
@@ -247,6 +261,48 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           updated: result.updated || Date.now(),
         });
         emit({ type: "deploy-receipt", deployment: result });
+        break;
+      }
+
+      case "ask_user": {
+        const question =
+          typeof a.question === "string" ? a.question.trim() : "";
+        const options = Array.isArray(a.options)
+          ? a.options.map((value) =>
+              typeof value === "string" ? value.trim() : "",
+            )
+          : [];
+        if (
+          !question ||
+          question.length > 1000 ||
+          options.length < 2 ||
+          options.length > 5 ||
+          new Set(options).size !== options.length ||
+          options.some((value) => !value || value.length > 250)
+        )
+          throw Error("Provide one question and two to five distinct options");
+        if (!["running", "waiting-approval"].includes(store.task(id)?.status))
+          throw Error("The task is no longer active");
+        const decision = await approval.ask({
+          kind: "question",
+          provider: "brain",
+          title: "Your input is needed",
+          details: {
+            questions: [
+              {
+                id: "response",
+                question,
+                options: options.map((label) => ({ label })),
+              },
+            ],
+          },
+          choices: ["answer", "deny"],
+        });
+        const answer = decision.answers?.response?.answers?.[0];
+        result =
+          decision.allow && typeof answer === "string" && answer.trim()
+            ? { answer: answer.trim() }
+            : { skipped: true };
         break;
       }
 

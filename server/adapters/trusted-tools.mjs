@@ -2,6 +2,7 @@
 // External MCP servers and native filesystem/command permission requests still need review.
 const scoped = new Set([
   "task_context",
+  "ask_user",
   "attachment_read",
   "checkpoint_save",
   "git_status",

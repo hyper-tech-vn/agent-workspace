@@ -69,18 +69,52 @@ export function approvalCard(a, post, refresh) {
     "section",
     { class: "approval-card" },
     el("strong", {}, a.title),
-    el("pre", {}, JSON.stringify(a.details, null, 2)),
+    a.kind === "question" ? null : el("pre", {}, JSON.stringify(a.details, null, 2)),
   );
-  const questions = a.details?.questions || a.details?.input?.questions,
-    inputs = [];
+  const questions = a.details?.questions || a.details?.input?.questions;
+  const inputs = [];
   if (Array.isArray(questions))
-    for (const q of questions) {
-      const input = el("input", {
-        "aria-label": q.question || q.id,
-        placeholder: q.question || "Answer",
+    for (const [index, q] of questions.entries()) {
+      const label = q.question || q.id;
+      const input = el("input", { "aria-label": label, placeholder: "Write an answer" });
+      const options = (Array.isArray(q.options) ? q.options : []).filter(
+        (option) => typeof option?.label === "string" && option.label.trim(),
+      );
+      const choices = options.map((option, optionIndex) => {
+        const choice = el("input", {
+          type: q.multiSelect ? "checkbox" : "radio",
+          name: a.id + "-" + index,
+          id: a.id + "-" + index + "-" + optionIndex,
+          value: option.label,
+        });
+        return { choice, option };
       });
-      card.append(el("label", {}, q.question || q.id, input));
-      inputs.push([q, input]);
+      const fieldset = el("fieldset", { class: "approval-question" }, el("legend", {}, label));
+      for (const { choice, option } of choices)
+        fieldset.append(el(
+          "label", { class: "approval-option" }, choice,
+          el("span", {}, el("strong", {}, option.label),
+            option.description ? el("small", {}, option.description) : null),
+        ));
+      if (!choices.length || a.provider !== "codex" || q.isOther) {
+        if (choices.length) {
+          input.setAttribute("aria-label", "Other answer: " + label);
+          input.placeholder = "Or write your own answer";
+        }
+        input.addEventListener("input", () => {
+          if (input.value.trim())
+            for (const { choice } of choices) choice.checked = false;
+        });
+        for (const { choice } of choices)
+          choice.addEventListener("change", () => { input.value = ""; });
+        fieldset.append(input);
+      }
+      card.append(fieldset);
+      inputs.push([q, () => {
+        const custom = input.value.trim();
+        if (custom) return [custom];
+        return choices.filter(({ choice }) => choice.checked).map(({ choice }) => choice.value);
+      }]);
     }
   const fields = [];
   if (a.kind === "form") {
@@ -142,17 +176,17 @@ export function approvalCard(a, post, refresh) {
           }
         }
         if (allow && inputs.length) {
+          const responses = inputs.map(([q, read]) => [q, read()]);
+          if (responses.some(([, answers]) => !answers.length))
+            throw Error("Choose or write an answer for each question");
           data.answers = Object.fromEntries(
-            inputs.map(([q, n]) => [
-              q.id || q.question,
-              { answers: [n.value] },
-            ]),
+            responses.map(([q, answers]) => [q.id || q.question, { answers }]),
           );
           if (a.provider === "claude")
             data.input = {
               ...a.details.input,
               answers: Object.fromEntries(
-                inputs.map(([q, n]) => [q.question, n.value]),
+                responses.map(([q, answers]) => [q.question, answers.join(", ")]),
               ),
             };
         }
@@ -175,7 +209,7 @@ export function approvalCard(a, post, refresh) {
             : "Allow once",
         () => send(true),
       ),
-      button("Deny", () => send(false)),
+      button(a.kind === "question" ? "Skip" : "Deny", () => send(false)),
     ),
     error,
   );
