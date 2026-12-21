@@ -1,0 +1,27 @@
+name: Daily verification
+run-name: "Daily verification \xB7 ${{ inputs.report_key }}"
+'on':
+  workflow_dispatch:
+    inputs:
+      report_key:
+        description: Coordinator correlation key
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: daily-verification
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22.23.0
+        cache: npm
+    - run: npm ci --ignore-scripts
+    - run: npm test
+    - run: node --check server/hub.mjs && node --check server/runner.mjs && node --check public/app.js
+    timeout-minutes: 45
