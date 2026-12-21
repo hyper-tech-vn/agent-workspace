@@ -8,7 +8,20 @@ import {
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { execFileSync } from "node:child_process";
 import { nativeEnvironment } from "./rpc.mjs";
-export async function claudeTurn(task, cwd, { emit, approval, signal, mcp }) {
+// This version is verified to schedule stream-json input with priority "later".
+function supportsLater(version) {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:$|[ +])/.exec(version || "");
+  if (!match) return false;
+  const [, major, minor, patch] = match.map(Number);
+  return (
+    major > 2 || (major === 2 && (minor > 1 || (minor === 1 && patch >= 352)))
+  );
+}
+export async function claudeTurn(
+  task,
+  cwd,
+  { emit, approval, signal, mcp, receiveFollowUp },
+) {
   const abortController = new AbortController(),
     abort = () => abortController.abort();
   signal.addEventListener("abort", abort, { once: true });
@@ -91,7 +104,20 @@ export async function claudeTurn(task, cwd, { emit, approval, signal, mcp }) {
   let nativeId = task.nativeId,
     status = "failed",
     quotaRejected = false,
-    failure = {};
+    failure = {},
+    queueReady = false,
+    finished = false,
+    currentText = "",
+    completedText = "";
+  const pending = new Set();
+  const renderCurrent = (text) => {
+    currentText = text;
+    emit({
+      type: "message",
+      text: completedText ? completedText + "\n\n" + text : text,
+      replace: true,
+    });
+  };
   async function* prompt() {
     const content = [{ type: "text", text: task.prompt }];
     for (const f of task.attachments || [])
@@ -112,6 +138,31 @@ export async function claudeTurn(task, cwd, { emit, approval, signal, mcp }) {
       message: { role: "user", content },
       parent_tool_use_id: null,
     };
+    if (!receiveFollowUp) return;
+    while (!finished && !signal.aborted) {
+      const request = queueReady ? receiveFollowUp() : null;
+      if (!request) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        continue;
+      }
+      const { requestId, prompt, acknowledge } = request;
+      pending.add(requestId);
+      yield {
+        type: "user",
+        uuid: requestId,
+        session_id: nativeId || "",
+        message: { role: "user", content: [{ type: "text", text: prompt }] },
+        parent_tool_use_id: null,
+        priority: "later",
+      };
+      if (!finished && !signal.aborted) {
+        emit({
+          type: "activity",
+          text: "Sent to the Claude queue: " + prompt.slice(0, 500),
+        });
+        acknowledge({ queuedSubmissionId: requestId });
+      }
+    }
   }
   let lastContext = 0;
   const native = query({ prompt: prompt(), options });
@@ -139,6 +190,14 @@ export async function claudeTurn(task, cwd, { emit, approval, signal, mcp }) {
         } catch {}
       }
       if (row.type === "system" && row.subtype === "init") {
+        if (
+          receiveFollowUp &&
+          !queueReady &&
+          supportsLater(row.claude_code_version)
+        ) {
+          queueReady = true;
+          emit({ type: "native-queue-ready" });
+        }
         try {
           emit({
             type: "provider-usage",
@@ -157,22 +216,42 @@ export async function claudeTurn(task, cwd, { emit, approval, signal, mcp }) {
       if (
         row.type === "stream_event" &&
         row.event?.delta?.type === "text_delta"
-      )
-        emit({ type: "delta", text: row.event.delta.text });
+      ) {
+        const text = row.event.delta.text;
+        emit({
+          type: "delta",
+          text: !currentText && completedText ? "\n\n" + text : text,
+        });
+        currentText += text;
+      }
       if (row.type === "assistant") {
         const text = (row.message?.content || [])
           .filter((x) => x.type === "text")
           .map((x) => x.text)
           .join("\n");
-        if (text) emit({ type: "message", text, replace: true });
+        if (text) renderCurrent(text);
       }
       if (row.type === "result") {
         status = row.is_error ? "failed" : "completed";
-        if (row.result)
-          emit({ type: "message", text: row.result, replace: true });
+        if (row.result) renderCurrent(row.result);
+        if (currentText)
+          completedText = completedText
+            ? completedText + "\n\n" + currentText
+            : currentText;
+        currentText = "";
         emit({ type: "usage", usage: row.usage });
+        for (const id of row.user_message_uuids || []) pending.delete(id);
+        pending.delete(row.user_message_uuid);
+        if (receiveFollowUp && !pending.size) {
+          finished = true;
+          break;
+        }
       }
     }
+    if (pending.size && !signal.aborted)
+      throw Error(
+        "Claude disconnected before finishing accepted follow-ups; inspect the native session",
+      );
     return {
       status: signal.aborted ? "cancelled" : status,
       nativeId,
@@ -183,6 +262,8 @@ export async function claudeTurn(task, cwd, { emit, approval, signal, mcp }) {
         : {}),
     };
   } finally {
+    finished = true;
+    if (receiveFollowUp) native.close();
     signal.removeEventListener("abort", abort);
   }
 }

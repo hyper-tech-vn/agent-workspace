@@ -819,7 +819,8 @@ function render() {
   error.textContent = state.sendError;
   const nativeQueue = task?.nativeQueue &&
     ["running", "waiting-approval"].includes(task.status);
-  const sendLabel = nativeQueue ? "Queue in Codex" : "Send task";
+  const nativeName = task?.provider === "claude" ? "Claude" : "Codex";
+  const sendLabel = nativeQueue ? "Queue in " + nativeName : "Send task";
   const submit = el(
     "button",
     { type: "submit", class: "primary send", "aria-label": sendLabel, title: sendLabel },
@@ -911,7 +912,7 @@ function render() {
           origin = state.selected;
         if (nativeQueue) {
           try {
-            if (selectedFiles.length) throw Error("Remove attachments to queue this text in Codex.");
+            if (selectedFiles.length) throw Error("Remove attachments to queue this text in " + nativeName + ".");
             render();
             await post("native-follow-up", { id: task.id, requestId: id, prompt: text });
             const current = document.querySelector("#prompt");

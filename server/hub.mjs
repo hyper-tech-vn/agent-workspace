@@ -508,12 +508,12 @@ const server = createServer(async (req, res) => {
       )
         return json(res, 400, { error: "Invalid follow-up" });
       if (
-        task.provider !== "codex" ||
+        !["codex", "claude"].includes(task.provider) ||
         !task.nativeQueue ||
         !["running", "waiting-approval"].includes(task.status)
       )
         return json(res, 409, {
-          error: "Native Codex queue is unavailable for this turn",
+          error: "Native queue is unavailable for this turn",
         });
       try {
         const receipt = await extra.call(
@@ -744,7 +744,7 @@ wss.on("connection", (socket, req) => {
             store.patchTask(task.id, { deployment: row.event.deployment });
           if (
             row.event?.type === "native-queue-ready" &&
-            task.provider === "codex"
+            ["codex", "claude"].includes(task.provider)
           )
             store.patchTask(task.id, { nativeQueue: true });
           if (row.event?.type === "workspace")
