@@ -13,6 +13,7 @@ const names = [
   "settings.js",
   "provider-picker.js",
   "dialog.js",
+  "workspace-view.js",
   "usage.js",
   "profile.js",
   "recovery.js",

@@ -141,6 +141,7 @@ export class HubExtra {
           "connection-status",
           "browse",
           "git-status",
+          "git-diff",
           "git-plan",
           "git-apply",
           "browser",

@@ -346,7 +346,7 @@ function render() {
     if (!dialog.open) dialog.showModal();
   }
   for (const [dialog, title, description, body] of [
-    [workspaceInfo, "Workspace", "Current workspace", workspaceBody],
+    [workspaceInfo, "Task settings", "Permissions and workspace", workspaceBody],
     [
       preferences,
       "Account & settings",
@@ -404,8 +404,11 @@ function render() {
         "›",
       ),
     ],
-    () => showSheet(workspaceInfo),
-    { class: "workspace-card", "aria-label": "Workspace settings" },
+    () => {
+      setSidebarOpen(false);
+      openWorkspace(post, runner.value, { project: project.value, branch: task?.workspace?.branch, browser: state.runners.find(r=>r.id===runner.value)?.browser === true });
+    },
+    { class: "workspace-card", "aria-label": "Open workspace" },
   );
   const dock = el(
     "div",
@@ -1020,7 +1023,7 @@ function render() {
   const updateWorkspaceCard = () => {
     workspaceName.textContent =
       project.selectedOptions[0]?.textContent || "Choose workspace";
-    workspaceMeta.textContent = "Files, Git & browser";
+    workspaceMeta.textContent = state.runners.find(r=>r.id===runner.value)?.browser ? "Files, Git & browser" : "Files & Git";
     workspaceCard.title =
       workspaceName.textContent + " · " + workspaceMeta.textContent;
   };
@@ -1044,7 +1047,7 @@ function render() {
       { class: "workspace-actions" },
       button("Files & Git", () => {
         workspaceInfo.close();
-        openWorkspace(post, runner.value);
+        openWorkspace(post, runner.value, { project: project.value, branch: task?.workspace?.branch, browser: state.runners.find(r=>r.id===runner.value)?.browser === true });
       }),
       state.runners.find((r) => r.id === runner.value)?.browser
         ? button("Browser", () => {

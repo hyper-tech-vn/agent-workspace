@@ -19,9 +19,11 @@ export function createDialog(title, { className = "", closeLabel } = {}) {
   dialog.addEventListener("close", () => {
     dialog.remove();
     if (dialog.dataset.skipFocusRestore === "true") return;
-    const target = previous?.closest?.('.sidebar[aria-hidden="true"]')
-      ? document.querySelector("main .sidebar-toggle")
-      : previous;
+    const target =
+      !previous?.isConnected ||
+      previous?.closest?.('.sidebar[aria-hidden="true"]')
+        ? document.querySelector("main .sidebar-toggle")
+        : previous;
     if (target?.isConnected) target.focus({ preventScroll: true });
   });
   dialog.addEventListener("click", (event) => {
