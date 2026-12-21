@@ -110,6 +110,12 @@ export async function claudeTurn(
     currentText = "",
     completedText = "";
   const pending = new Set();
+  const queued = new Map();
+  const publishQueue = () =>
+    emit({
+      type: "native-queue-items",
+      items: [...queued].slice(0, 16).map(([id, prompt]) => ({ id, prompt })),
+    });
   const renderCurrent = (text) => {
     currentText = text;
     emit({
@@ -146,7 +152,14 @@ export async function claudeTurn(
         continue;
       }
       const { requestId, prompt, acknowledge } = request;
+      if (request.action && request.action !== "add") {
+        acknowledge({
+          error: "Claude Agent SDK does not expose this queue action",
+        });
+        continue;
+      }
       pending.add(requestId);
+      queued.set(requestId, prompt.slice(0, 8000));
       yield {
         type: "user",
         uuid: requestId,
@@ -156,6 +169,7 @@ export async function claudeTurn(
         priority: "later",
       };
       if (!finished && !signal.aborted) {
+        publishQueue();
         emit({
           type: "activity",
           text: "Sent to the Claude queue: " + prompt.slice(0, 500),
@@ -168,6 +182,10 @@ export async function claudeTurn(
   const native = query({ prompt: prompt(), options });
   try {
     for await (const row of native) {
+      const started =
+        row.user_message_uuid ||
+        (row.type === "user" && row.isReplay ? row.uuid : null);
+      if (queued.delete(started)) publishQueue();
       if (row.type === "rate_limit_event" && row.rate_limit_info?.status)
         quotaRejected = row.rate_limit_info.status === "rejected";
       if (row.type === "assistant" && row.error)
@@ -240,7 +258,10 @@ export async function claudeTurn(
             : currentText;
         currentText = "";
         emit({ type: "usage", usage: row.usage });
-        for (const id of row.user_message_uuids || []) pending.delete(id);
+        for (const id of row.user_message_uuids || []) {
+          pending.delete(id);
+          if (queued.delete(id)) publishQueue();
+        }
         pending.delete(row.user_message_uuid);
         if (receiveFollowUp && !pending.size) {
           finished = true;

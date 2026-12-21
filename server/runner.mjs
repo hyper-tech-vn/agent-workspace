@@ -439,7 +439,14 @@ async function recover() {
     checking = false;
   }
 }
-async function queueNativeFollowUp({ id, requestId, prompt }) {
+async function queueNativeFollowUp({
+  id,
+  requestId,
+  prompt,
+  action,
+  queuedSubmissionId,
+  offset,
+}) {
   const task = store.task(id);
   if (
     config.protocol === "print" ||
@@ -452,7 +459,16 @@ async function queueNativeFollowUp({ id, requestId, prompt }) {
   const expires = Date.now() + 5000;
   store.pruneExpired("native-queue-request");
   store.pruneExpired("native-queue-receipt");
-  if (!store.claim(requestKey, { requestId, prompt, expires }))
+  if (
+    !store.claim(requestKey, {
+      requestId,
+      prompt,
+      action,
+      queuedSubmissionId,
+      offset,
+      expires,
+    })
+  )
     throw Error("A follow-up is already being sent to the native provider");
   while (Date.now() < expires + 12000) {
     const receipt = store.take(receiptKey);

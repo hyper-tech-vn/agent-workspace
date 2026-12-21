@@ -897,6 +897,72 @@ function render() {
     : null;
   stop?.append(composerIcon("stop"));
   if (running && !nativeQueue) submit.hidden = true;
+  const queueItems = nativeQueue ? task.nativeQueueItems || [] : [];
+  const changeQueue = async (item, action, values = {}) => {
+    await post("native-follow-up", {
+      id: task.id,
+      requestId: crypto.randomUUID(),
+      queuedSubmissionId: item.id,
+      action,
+      ...values,
+    });
+    await sync();
+  };
+  const queueList = queueItems.length
+    ? el(
+        "section",
+        { class: "composer-queue", "aria-label": "Queued messages" },
+        el("strong", {}, "Queued messages"),
+        el("ol", {}, ...queueItems.map((item, index) => {
+          const actions = el("div", { class: "composer-queue-actions" });
+          const itemError = el("p", { class: "error", role: "status" });
+          const sendAction = async (action, values = {}) => {
+            const controls = [...actions.querySelectorAll("button:not([disabled])")];
+            for (const control of controls) control.disabled = true;
+            itemError.textContent = "";
+            try {
+              await changeQueue(item, action, values);
+              return true;
+            } catch (error) {
+              itemError.textContent = error.message;
+              return false;
+            } finally {
+              for (const control of controls) control.disabled = false;
+            }
+          };
+          if (task.provider === "codex") {
+            if (item.editable) actions.append(button("Edit", () => {
+              const editor = el("textarea", { "aria-label": "Edit queued message", rows: "4" });
+              editor.value = item.prompt;
+              const sheet = el("dialog", { class: "panel-dialog" },
+                el("strong", {}, "Edit queued message"), editor,
+              );
+              const editError = el("p", { class: "error", role: "status" });
+              const save = button("Save", async () => {
+                save.disabled = true;
+                if (editor.value.trim() && await sendAction("edit", { prompt: editor.value })) sheet.close();
+                else editError.textContent = itemError.textContent || "Enter a message before saving";
+                save.disabled = false;
+              });
+              sheet.append(el("div", { class: "panel-toolbar" }, save, button("Cancel", () => sheet.close())), editError);
+              sheet.addEventListener("close", () => sheet.remove(), { once: true });
+              document.body.append(sheet);
+              sheet.showModal();
+            }));
+            if (task.nativeQueueComplete && index > 0)
+              actions.append(button("Move up", () => sendAction("move", { offset: -1 })));
+            if (task.nativeQueueComplete && index < queueItems.length - 1)
+              actions.append(button("Move down", () => sendAction("move", { offset: 1 })));
+            actions.append(button("Remove", () => sendAction("remove")));
+          }
+          return el("li", {}, el("details", {},
+            el("summary", {}, item.prompt.split("\n")[0].slice(0, 120)),
+            el("p", {}, item.prompt),
+          ), actions, itemError);
+        })),
+      )
+    : null;
+
   const form = el(
     "form",
     {
@@ -982,6 +1048,7 @@ function render() {
         }
       },
     },
+    queueList,
     prompt,
     el(
       "div",
