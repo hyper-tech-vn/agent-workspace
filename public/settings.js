@@ -1,3 +1,4 @@
+import { createDialog } from "./dialog.js";
 const el = (tag, attrs = {}, ...children) => {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -12,21 +13,10 @@ const el = (tag, attrs = {}, ...children) => {
 const button = (name, fn, attrs = {}) =>
   el("button", { type: "button", onclick: fn, ...attrs }, name);
 export async function openSettings(api, post, runners, onSaved) {
-  const body = el("section", { class: "panel-body settings-body" }),
-    dialog = el(
-      "dialog",
-      { class: "panel-dialog", "aria-label": "Settings" },
-      el(
-        "header",
-        {},
-        el("strong", {}, "Settings"),
-        button("Close", () => dialog.close()),
-      ),
-      body,
-    );
-  dialog.addEventListener("close", () => dialog.remove());
-  document.body.append(dialog);
-  dialog.showModal();
+  const { body, dialog } = createDialog("Providers & models", {
+    className: "settings-dialog",
+  });
+  body.classList.add("settings-body");
   if (!runners.length) {
     body.append(el("p", {}, "Connect a runner to configure providers."));
     return;
@@ -43,6 +33,10 @@ export async function openSettings(api, post, runners, onSaved) {
     list = el("div", { class: "provider-priority" }),
     notice = el("p", { role: "status" }),
     error = el("p", { role: "alert", class: "error" });
+  const selectedRunner = document.querySelector("#runner")?.value;
+  if (runners.some((r) => r.id === selectedRunner))
+    runner.value = selectedRunner;
+  else runner.value = runners.find((r) => r.online)?.id || runners[0].id;
   let policy,
     version = 0;
   function render() {
@@ -50,14 +44,28 @@ export async function openSettings(api, post, runners, onSaved) {
     list.replaceChildren(
       ...policy.order.map((id, index) => {
         const profile = target?.inventory?.providers?.[id],
-          model = el("input", {
-            value: policy.models[id],
-            placeholder: id === "codex" ? "gpt-6.2-sol" : "Native default",
-            "aria-label": id + " model",
-            maxlength: "100",
-          });
+          model = el(
+            "select",
+            { "aria-label": id + " model" },
+            el("option", { value: "" }, "Native default"),
+          );
+        const models = profile?.models?.items || [];
+        for (const item of models)
+          model.append(el("option", { value: item.id }, item.name));
+        if (
+          policy.models[id] &&
+          !models.some((item) => item.id === policy.models[id])
+        )
+          model.append(
+            el(
+              "option",
+              { value: policy.models[id] },
+              policy.models[id] + " (saved · availability unknown)",
+            ),
+          );
+        model.value = policy.models[id];
         model.addEventListener(
-          "input",
+          "change",
           () => (policy.models[id] = model.value),
         );
         const move = (delta) => {
@@ -74,7 +82,11 @@ export async function openSettings(api, post, runners, onSaved) {
           el(
             "div",
             { class: "provider-setting-heading" },
-            el("strong", {}, `${index + 1}. ${id}`),
+            el(
+              "strong",
+              {},
+              `${index + 1}. ${{ codex: "Codex", claude: "Claude Code", antigravity: "Antigravity" }[id] || id}`,
+            ),
             button("↑", () => move(-1), {
               "aria-label": "Move " + id + " up",
               ...(index === 0 ? { disabled: "" } : {}),
@@ -90,6 +102,15 @@ export async function openSettings(api, post, runners, onSaved) {
             `${target?.providers?.some((p) => p.id === id) ? "Installed" : "Not installed"} · ${profile?.account?.status || "Account unavailable"}${profile?.account?.email ? " · " + profile.account.email : ""}`,
           ),
           el("label", {}, "Model", model),
+          ...(models.length
+            ? []
+            : [
+                el(
+                  "small",
+                  { class: "muted" },
+                  "Model list unavailable. Keep the native default or refresh the native account.",
+                ),
+              ]),
         );
       }),
     );
@@ -144,8 +165,8 @@ export async function openSettings(api, post, runners, onSaved) {
   }
   runner.addEventListener("change", load);
   body.append(
-    el("label", {}, "Runner", runner),
-    el("h2", {}, "Providers"),
+    ...(runners.length > 1 ? [el("label", {}, "Machine", runner)] : []),
+
     el(
       "label",
       { class: "routing-toggle" },
@@ -154,18 +175,23 @@ export async function openSettings(api, post, runners, onSaved) {
     ),
     el(
       "p",
-      {},
-      "Your selected provider starts first. Fallback follows this order, once per provider, using the same task, files, checkpoint and permissions. Only installed, signed-in providers are eligible.",
+      { class: "muted" },
+      "Choose each provider’s model. The order below controls fallback.",
     ),
     el(
-      "p",
-      { class: "muted" },
-      "Switching waits for a confirmed quota failure. Network errors, cancellation and uncertain actions stop for review. No quota numbers are guessed; authentication stays on the runner.",
+      "details",
+      { class: "routing-help" },
+      el("summary", {}, "How auto-switch works"),
+      el(
+        "p",
+        {},
+        "After a confirmed quota failure, continue with the next signed-in provider using the same workspace and checkpoint. Network errors and uncertain actions stop for review.",
+      ),
     ),
     list,
-    save,
-    notice,
-    error,
+  );
+  dialog.append(
+    el("footer", { class: "settings-footer" }, save, notice, error),
   );
   await load();
 }

@@ -5,6 +5,7 @@ import {
 } from "./chat-stream.js";
 import { composerIcon, resizePrompt, dictationButton } from "./composer.js";
 import { conversations, conversationTitle } from "./conversations.js";
+import { openProviderPicker } from "./provider-picker.js";
 import { openSettings } from "./settings.js";
 import {
   readOutbox,
@@ -358,7 +359,7 @@ function render() {
         "header",
         { class: "workspace-sheet-header" },
         el("div", {}, el("h2", {}, title), el("p", {}, description)),
-        button("×", () => dialog.close(), {
+        button("Close", () => dialog.close(), {
           "aria-label": "Close " + title,
           class: "sheet-close",
         }),
@@ -430,14 +431,12 @@ function render() {
       el("span", {}, "Appearance"),
       appearanceNote(),
     ),
-    button("Provider routing", () => {
+    button("Providers & models", () => {
       preferences.close();
       openSettings(api, post, state.runners, sync);
     }),
-    button("Connect a runner", () => {
-      preferences.close();
-      pair();
-    }),
+    el("details", { class: "advanced-settings" }, el("summary", {}, "Advanced"),
+      button("Manage machines", () => { preferences.close(); pair(); })),
     state.archiveUrl
       ? el(
           "a",
@@ -513,9 +512,10 @@ function render() {
         "aria-label": "Toggle sidebar",
       }),
       el("strong", {}, title),
-      el("span", {
+      button("", () => chooseProvider(), {
         class: "provider-badge",
-        "aria-label": "Provider for next message",
+        "aria-label": "Choose provider for next message",
+        "aria-haspopup": "dialog",
       }),
       el(
         "span",
@@ -652,6 +652,7 @@ function render() {
     task?.runner || oldRunner,
   );
   runner.id = "runner";
+  let providerButton;
   const provider = select("Agent", [], null);
   provider.id = "provider";
   provider.dataset.chat = state.selected || "";
@@ -662,6 +663,7 @@ function render() {
       (task && task.provider !== provider.value ? "Next: " : "") + name;
     badge.title =
       "Next message: " + name + ". Native sessions start when you send.";
+    if (providerButton) providerButton.textContent = name + " ⌄";
   }
   function fillProviders() {
     provider.replaceChildren();
@@ -756,25 +758,29 @@ function render() {
       state.busy ||
       !["completed", "failed", "cancelled", "uncertain"].includes(task.status);
   }
-  provider.classList.add("provider-switch-select");
-  provider.title = provider.disabled
-    ? "Wait for the current task to stop before switching provider"
-    : "Choose the provider for your next message. Its native session starts when you send.";
-  sidebar
-    .querySelector("#provider-switch-slot")
-    .append(
-      el(
-        "label",
-        { class: "provider-switch" },
-        el(
-          "span",
-          { class: "provider-switch-heading" },
-          "Agent",
-          el("small", {}, provider.disabled ? "Task running" : "Next message"),
-        ),
-        provider,
-      ),
-    );
+  function chooseProvider() {
+    if (provider.disabled) return;
+    const target = state.runners.find(r => r.id === runner.value);
+    setSidebarOpen(false);
+    openProviderPicker({
+      providers: target?.providers || [], current: provider.value, inventory: target?.inventory,
+      onSelect: id => {
+        provider.value = id;
+        provider.dispatchEvent(new Event("change", { bubbles: true }));
+        document.querySelector("#prompt")?.focus();
+      },
+    });
+  }
+  provider.hidden = true;
+  provider.style.display = "none";
+  providerButton = button("", chooseProvider, { class: "provider-switch-compact", "aria-label": "Change provider", "aria-haspopup": "dialog" });
+  providerButton.disabled = provider.disabled;
+  main.querySelector(".provider-badge").disabled = provider.disabled;
+  providerButton.title = provider.disabled ? "Wait for the current task to stop" : "Choose who continues this conversation";
+  updateProviderBadge();
+  sidebar.querySelector("#provider-switch-slot").append(provider, providerButton);
+  if (task && ["failed", "uncertain"].includes(task.status))
+    messageTail.append(button("Choose provider to continue", chooseProvider, { class: "continue-provider" }));
   const metering = el("div");
   const updateMetering = () =>
     metering.replaceChildren(
@@ -1014,12 +1020,7 @@ function render() {
   const updateWorkspaceCard = () => {
     workspaceName.textContent =
       project.selectedOptions[0]?.textContent || "Choose workspace";
-    workspaceMeta.textContent = [
-      runner.selectedOptions[0]?.textContent,
-      mode.selectedOptions[0]?.textContent,
-    ]
-      .filter(Boolean)
-      .join(" · ");
+    workspaceMeta.textContent = "Files, Git & browser";
     workspaceCard.title =
       workspaceName.textContent + " · " + workspaceMeta.textContent;
   };
@@ -1031,11 +1032,11 @@ function render() {
       "div",
       { class: "workspace-selectors" },
       ...[
-        ["Runner", runner],
+        ["Machine", runner],
         ["Repository", project],
         ["Permissions", mode],
       ].map(([label, control]) =>
-        el("label", {}, el("span", {}, label), control),
+        el("label", control === runner && state.runners.filter(r => r.online).length <= 1 ? { style: "display:none" } : {}, el("span", {}, label), control),
       ),
     ),
     el(

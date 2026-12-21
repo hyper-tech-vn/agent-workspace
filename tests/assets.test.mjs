@@ -35,3 +35,24 @@ test("a deployed module change versions the entire relative import graph and rej
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("every relative frontend module import is served under the same immutable revision", async () => {
+  const assets = await loadAssets(
+    new URL("../public/", import.meta.url).pathname,
+  );
+  const prefix = "/assets/" + assets.revision + "/";
+  const pending = ["app.js"];
+  const seen = new Set();
+  while (pending.length) {
+    const name = pending.pop();
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const asset = assets.get(prefix + name);
+    assert.ok(asset, "missing module " + name);
+    for (const match of asset.body
+      .toString()
+      .matchAll(/from\s+["']\.\/([^"']+)["']/g))
+      pending.push(match[1]);
+  }
+  assert.ok(seen.size > 1);
+});
