@@ -1,3 +1,4 @@
+import { workspaceDiff } from "./workspace-diff.mjs";
 import { execFile } from "node:child_process";
 import { readUsage } from "./usage.mjs";
 import { Projects } from "./projects.mjs";
@@ -86,6 +87,8 @@ export async function runnerAction(config, store, action, args, options = {}) {
       return { projects: await projects.list() };
     case "browse":
       return projects.browse(args.project, args.worktree, args.path);
+    case "git-diff":
+      return workspaceDiff(projects, args.project, args.worktree, args);
     case "git-status":
       return projects.status(args.project, args.worktree);
     case "git-plan":

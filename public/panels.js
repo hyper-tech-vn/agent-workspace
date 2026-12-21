@@ -1,3 +1,4 @@
+import { workspaceView } from "./workspace-view.js";
 import { createDialog as modal } from "./dialog.js";
 import { openConnections, openArchitecture } from "./connections.js";
 const el = (tag, attrs = {}, ...children) => {
@@ -180,91 +181,87 @@ export function approvalCard(a, post, refresh) {
   );
   return card;
 }
-export async function openWorkspace(post, runner) {
-  const { body } = modal("Workspace"),
+export async function openWorkspace(post, runner, initial = {}) {
+  const { body, dialog } = modal("Workspace"),
     error = el("p", { class: "error" }),
     view = el("div", { class: "workspace-view" }),
     project = el("select", { "aria-label": "Repository" }),
     worktree = el("select", { "aria-label": "Worktree" }),
     status = el("pre", { class: "git-status" }),
     actions = el("div", { class: "panel-toolbar" });
-  body.append(
-    el("div", { class: "panel-toolbar" }, project, worktree),
+  dialog.classList.add("workspace-panel");
+  const tools = el(
+    "details",
+    { class: "workspace-tools" },
+    el("summary", {}, "Repository options"),
     status,
     actions,
+  );
+  body.append(
+    el(
+      "div",
+      { class: "workspace-location" },
+      el("label", {}, "Repository", project),
+      el("label", {}, "Worktree", worktree),
+    ),
     error,
     view,
+    tools,
   );
   const control = (action, args = {}) =>
     post("control", { runner, action, args });
-  body.prepend(
+  tools.append(
     el(
       "div",
       { class: "panel-toolbar" },
+      ...(initial.browser
+        ? [
+            button("Browser", () => {
+              dialog.close();
+              openBrowser(post, runner);
+            }),
+          ]
+        : []),
       button("Connect repositories", () => openConnections(post, runner, load)),
       button("Architecture", () => openArchitecture(post, runner)),
     ),
   );
   let projects = [],
-    currentPath = "",
+    explorer,
     selectionVersion = 0,
     browseVersion = 0;
   const showError = (e) => {
     error.textContent = e.message;
   };
-  async function browse(path = "") {
+  async function browse() {
     const version = ++browseVersion,
       selectedProject = project.value,
       selectedWorktree = worktree.value;
-    try {
-      const result = await control("browse", {
-        project: project.value,
-        worktree: worktree.value,
-        path,
-      });
-      if (
-        version !== browseVersion ||
-        project.value !== selectedProject ||
-        worktree.value !== selectedWorktree
-      )
-        return;
-      currentPath = path;
-      view.replaceChildren();
-      if (path)
-        view.append(
-          button("← Parent", () =>
-            browse(path.split("/").slice(0, -1).join("/")),
-          ),
-        );
-      view.append(
-        el(
-          "p",
-          {},
-          "workspace/" +
-            (projects
-              .find((p) => p.id === project.value)
-              ?.worktrees.find((w) => w.id === worktree.value)?.path ||
-              project.value) +
-            "/" +
-            path,
-        ),
-      );
-      if (result.entries) {
-        for (const item of result.entries.filter(
-          (item) => item.name !== ".DS_Store",
-        ))
-          view.append(
-            button(
-              (item.directory ? "📁 " : "") + item.name,
-              () => browse(item.path),
-              { class: "tree-entry" },
-            ),
-          );
-      } else view.append(el("pre", { class: "file-preview" }, result.text));
-    } catch (e) {
-      showError(e);
-    }
+    explorer?.destroy();
+    const active = workspaceView({
+      isGit:
+        projects
+          .find((p) => p.id === selectedProject)
+          ?.worktrees.find((w) => w.id === selectedWorktree)?.kind !== "folder",
+      list: (path) =>
+        control("browse", {
+          project: selectedProject,
+          worktree: selectedWorktree,
+          path,
+        }),
+      diff: (args) =>
+        control("git-diff", {
+          project: selectedProject,
+          worktree: selectedWorktree,
+          ...args,
+        }),
+    });
+    explorer = active;
+    view.replaceChildren(active.element);
+    await active.load();
+    if (version !== browseVersion) active.destroy();
   }
+  dialog.addEventListener("close", () => explorer?.destroy());
   async function gitOperation(operation) {
     try {
       error.textContent = "";
@@ -301,7 +298,7 @@ export async function openWorkspace(post, runner) {
     ++browseVersion;
     status.textContent = "Loading worktree…";
     actions.replaceChildren();
-    view.replaceChildren();
+    view.replaceChildren(el("p", { class: "muted" }, "Loading workspace…"));
     error.textContent = "";
     try {
       const s = await control("git-status", {
@@ -358,8 +355,13 @@ export async function openWorkspace(post, runner) {
   async function load() {
     const data = await control("workspaces");
     projects = data.projects;
-    const old = project.value,
-      oldWorktree = worktree.value;
+    const old = project.value || initial.project,
+      oldWorktree =
+        worktree.value ||
+        projects
+          .find((p) => p.id === old)
+          ?.worktrees.find((w) => w.branch === initial.branch)?.id ||
+        "main";
     project.replaceChildren(
       ...projects.map((p) => el("option", { value: p.id }, p.name)),
     );
