@@ -749,7 +749,7 @@ dialog input {
 /* Provider workspaces: distinct surfaces with the same navigation and controls. */
 :root { --workspace-bg:#17181a; --sidebar-bg:#111214; --composer-bg:#252525; --surface-bg:#222326; --user-bg:#ffffff07; --workspace-glow:transparent; --text:#ececee; --response-ink:#e2e3e7; }
 :root[data-theme="codex"] { --workspace-bg:#151918; --sidebar-bg:#101412; --composer-bg:#232b27; --surface-bg:#1c2420; --user-bg:#a8c9b00c; --workspace-glow:#7bba8f08; --accent:#b3dfbf; --muted:#a0ada5; --panel:#1c2420; --line:#b3dfbf19; }
-:root[data-theme="claude"] { --workspace-bg:#221e1b; --sidebar-bg:#191613; --composer-bg:#332b26; --surface-bg:#2c251f; --user-bg:#e5b3980e; --workspace-glow:#db9b7110; --accent:#f0b79a; --muted:#b4a69a; --panel:#2c251f; --line:#f0b79a1e; --text:#f1e9df; --response-ink:#e9ded0; }
+:root[data-theme="claude"] { --workspace-bg:#221e1b; --sidebar-bg:#191613; --composer-bg:#332b26; --surface-bg:#2c251f; --user-bg:#e5b3980e; --workspace-glow:#db9b7110; --accent:#f0b79a; --muted:#cec3b9; --panel:#2c251f; --line:#f0b79a1e; --text:#faf6f0; --response-ink:#f3ebe2; }
 :root[data-theme="antigravity"] { --workspace-bg:#111629; --sidebar-bg:#0d1120; --composer-bg:#222943; --surface-bg:#1c2239; --user-bg:#a2b6ff10; --workspace-glow:#8975ff19; --accent:#bfcaff; --muted:#a3adc7; --panel:#1c2239; --line:#bfcaff20; --text:#ebeeff; --response-ink:#e0e6fc; }
 :root { color:var(--text); background-color:var(--workspace-bg); }
 body { background:var(--workspace-bg); }
@@ -841,7 +841,7 @@ main { background:radial-gradient(ellipse at 85% 0%,var(--workspace-glow),transp
 /* Owner-selected palettes: Codex light, Antigravity VS Code dark. */
 :root { color-scheme:dark; }
 :root[data-theme="codex"] { color-scheme:light; --workspace-bg:#ffffff; --sidebar-bg:#f7f7f8; --composer-bg:#f4f4f4; --surface-bg:#ffffff; --user-bg:#f0f0f0; --workspace-glow:transparent; --accent:#202123; --accent-ink:#ffffff; --muted:#666870; --panel:#ffffff; --line:#00000016; --text:#171717; --response-ink:#292929; }
-:root[data-theme="antigravity"] { --workspace-bg:#1e1e1e; --sidebar-bg:#181818; --composer-bg:#252526; --surface-bg:#252526; --user-bg:#ffffff06; --workspace-glow:transparent; --accent:#75beff; --accent-ink:#101820; --muted:#a1a1a6; --panel:#252526; --line:#ffffff18; --text:#d4d4d4; --response-ink:#d4d4d4; }
+:root[data-theme="antigravity"] { --workspace-bg:#1e1e1e; --sidebar-bg:#181818; --composer-bg:#252526; --surface-bg:#252526; --user-bg:#ffffff06; --workspace-glow:transparent; --accent:#75beff; --accent-ink:#101820; --muted:#c2c2c8; --panel:#252526; --line:#ffffff18; --text:#f2f2f3; --response-ink:#ededee; }
 :root[data-theme="antigravity"] .composer { box-shadow:0 8px 24px #0003; }
 .chat-turn[data-provider="antigravity"] { --turn-accent:#75beff; }
 .chat-turn[data-provider="antigravity"] .agent-mark { background:#75beff0a; }
@@ -876,3 +876,11 @@ main { background:radial-gradient(ellipse at 85% 0%,var(--workspace-glow),transp
 :root[data-theme="codex"] .permission-button,:root[data-theme="codex"] .voice[aria-pressed="true"] { color:#a65122; }
 
 :root[data-theme="codex"] .composer .stop-button { background:#202123; color:#ffffff; }
+
+/* Secondary text stays readable on every dark surface, including native inputs. */
+:root:is([data-theme="claude"],[data-theme="antigravity"]) :is(input,select,textarea) { color:var(--text); background-color:var(--surface-bg); }
+:root:is([data-theme="claude"],[data-theme="antigravity"]) .composer textarea { background:transparent; }
+:root:is([data-theme="claude"],[data-theme="antigravity"]) :is(input,textarea)::placeholder { color:var(--muted); opacity:1; }
+:root:is([data-theme="claude"],[data-theme="antigravity"]) :is(.chat small,.provider-profile small,.repository-choice small) { color:var(--muted); opacity:1; }
+:root:is([data-theme="claude"],[data-theme="antigravity"]) :is(.agent-name,.provider-switch-heading) { color:var(--text); }
+:root:is([data-theme="claude"],[data-theme="antigravity"]) .provider-switch-select:disabled { opacity:1; color:var(--muted); }
