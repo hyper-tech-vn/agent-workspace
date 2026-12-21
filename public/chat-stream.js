@@ -146,7 +146,32 @@ export function richBlocks(text) {
       }
     } else if (code) code.lines.push(line);
     else if (!line.trim()) flush();
-    else paragraph.push(line);
+    else if (/^#{1,6}\s+/.test(line)) {
+      flush();
+      const heading = line.match(/^(#{1,6})\s+(.*)$/);
+      blocks.push({
+        type: "heading",
+        level: heading[1].length,
+        text: heading[2],
+      });
+    } else if (/^\s*(?:[-+*]|\d+[.)])\s+/.test(line)) {
+      flush();
+      const item = line.match(/^\s*([-+*]|\d+[.)])\s+(.*)$/);
+      const ordered = /^\d/.test(item[1]);
+      const previous = blocks.at(-1);
+      if (previous?.type === "list" && previous.ordered === ordered)
+        previous.items.push(item[2]);
+      else
+        blocks.push({
+          type: "list",
+          ordered,
+          start: ordered ? parseInt(item[1], 10) : 1,
+          items: [item[2]],
+        });
+    } else if (/^>\s?/.test(line)) {
+      flush();
+      blocks.push({ type: "quote", text: line.replace(/^>\s?/, "") });
+    } else paragraph.push(line);
   }
   flush();
   if (code) flushCode();
@@ -156,21 +181,38 @@ function renderAnswer(node, text) {
   const blocks = richBlocks(text);
   blocks.forEach((block, index) => {
     let child = node.children[index];
-    if (child?.dataset.kind !== block.type) {
+    const kind =
+      block.type +
+      (block.type === "heading"
+        ? block.level
+        : block.type === "list"
+          ? block.ordered
+          : "");
+    if (child?.dataset.kind !== kind) {
       const fresh = document.createElement(
         block.type === "code"
           ? "section"
           : block.type === "heading"
             ? "h" + block.level
-            : "div",
+            : block.type === "list"
+              ? block.ordered
+                ? "ol"
+                : "ul"
+              : block.type === "quote"
+                ? "blockquote"
+                : "p",
       );
-      fresh.dataset.kind = block.type;
+      fresh.dataset.kind = kind;
       fresh.className =
         block.type === "code"
           ? "code-block"
           : block.type === "heading"
             ? "answer-heading"
-            : "answer-paragraph";
+            : block.type === "list"
+              ? "answer-list"
+              : block.type === "quote"
+                ? "answer-quote"
+                : "answer-paragraph";
       if (child) child.replaceWith(fresh);
       else node.append(fresh);
       child = fresh;
@@ -200,6 +242,15 @@ function renderAnswer(node, text) {
     if (block.type === "code") {
       child.querySelector("header span").textContent = block.language || "Code";
       child.querySelector("code").textContent = block.text;
+    } else if (block.type === "list") {
+      if (block.ordered) child.start = block.start;
+      child.replaceChildren(
+        ...block.items.map((text) => {
+          const item = document.createElement("li");
+          inline(item, text);
+          return item;
+        }),
+      );
     } else inline(child, block.text);
   });
   while (node.children.length > blocks.length) node.lastElementChild.remove();

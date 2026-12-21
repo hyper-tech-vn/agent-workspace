@@ -721,3 +721,20 @@ dialog input {
 @keyframes status-orbit { to { transform:rotate(360deg); } }
 @keyframes response-breathe { 0%,100% { opacity:.35; transform:scale(.8); } 50% { opacity:1; transform:scale(1); } }
 @keyframes status-shimmer { from { background-position:170% 0; } to { background-position:-70% 0; } }
+
+/* Response typography stays readable on narrow screens and long links. */
+.answer { color:#e2e3e7; line-height:1.75; }
+.answer > :first-child { margin-top:0; }
+.answer > :last-child { margin-bottom:0; }
+.answer strong { color:#f3f4f6; font-weight:650; }
+.answer-list { margin:14px 0 20px; padding-inline-start:24px; }
+.answer-list li { padding-inline-start:4px; margin:8px 0; }
+.answer-quote { margin:16px 0; padding:6px 16px; border-inline-start:3px solid #717887; color:var(--muted); }
+.answer :not(pre) > code { padding:2px 5px; border:1px solid var(--line); border-radius:5px; background:#ffffff07; font-size:.88em; overflow-wrap:anywhere; }
+.answer a { text-decoration:underline; text-decoration-thickness:1px; overflow-wrap:anywhere; }
+@media(max-width:700px) {
+  .answer { font-size:15px; line-height:1.75; }
+  .answer-heading { font-size:17px; margin-top:22px; }
+  .agent-message-header .copy { opacity:1; min-height:32px; }
+  .answer-list { padding-inline-start:22px; }
+}

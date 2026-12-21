@@ -73,3 +73,28 @@ test("partial code fences remain readable and preserve blank lines as text", () 
     { type: "code", language: "html", text: "<img src=x onerror=alert(1)>" },
   ]);
 });
+
+test("response blocks separate headings and lists without requiring blank lines", () => {
+  assert.deepEqual(
+    richBlocks(
+      "Intro\n## Kết quả\n- **Đã sửa**\n- [PR](https://example.test/pr)\n\n3. Kiểm thử\n4. Triển khai\n> Chưa deploy",
+    ),
+    [
+      { type: "text", text: "Intro" },
+      { type: "heading", level: 2, text: "Kết quả" },
+      {
+        type: "list",
+        ordered: false,
+        start: 1,
+        items: ["**Đã sửa**", "[PR](https://example.test/pr)"],
+      },
+      {
+        type: "list",
+        ordered: true,
+        start: 3,
+        items: ["Kiểm thử", "Triển khai"],
+      },
+      { type: "quote", text: "Chưa deploy" },
+    ],
+  );
+});
