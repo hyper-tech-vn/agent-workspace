@@ -15,8 +15,8 @@ for await(const line of createInterface({input:process.stdin})){
  else if(r.method==='turn/start' && r.params.input?.[0]?.text==='QUOTA_FIXTURE'){send({id:r.id,result:{turn:{id:'turn'}}});send({method:'turn/completed',params:{threadId:'codex-fixture',turn:{status:'failed',error:{message:'Native quota exhausted',codexErrorInfo:'usageLimitExceeded'}}}});}
  else if(r.method==='turn/start'){send({id:r.id,result:{turn:{id:'turn'}}});send({id:99,method:'mcpServer/elicitation/request',params:{threadId:'codex-fixture',serverName:'brain',mode:'form',message:'Allow task_context?',requestedSchema:{type:'object',properties:{}}}});}
  else if(r.id===99){if(r.result?.action!=='accept')process.exit(2);send({method:'item/completed',params:{threadId:'codex-fixture',item:{id:'answer',type:'agentMessage',text:'MCP_ALLOWED'}}});send({method:'thread/tokenUsage/updated',params:{threadId:'codex-fixture',tokenUsage:{last:{totalTokens:123},total:{totalTokens:9999},modelContextWindow:400000}}});send({method:'turn/completed',params:{threadId:'codex-fixture',turn:{status:'completed'}}});}
- else if(r.method==='session/new')send({id:r.id,result:{sessionId:'agy-fixture'}});
- else if(r.method==='session/set_mode')send({id:r.id,result:{}});
+ else if(r.method==='session/new')send({id:r.id,result:{sessionId:'agy-fixture',modes:{availableModes:[{id:'plan'},{id:'accept-edits'}]}}});
+ else if(r.method==='session/set_mode'){if(!['plan','accept-edits'].includes(r.params.modeId))send({id:r.id,error:{message:'Auto mode is not available'}});else send({id:r.id,result:{}});}
  else if(r.method==='session/prompt'){turn=r.id;send({id:88,method:'session/request_permission',params:{sessionId:'agy-fixture',toolCall:{title:'fixture'},options:[{kind:'allow_always',optionId:'always'},{kind:'allow_once',optionId:'once'},{kind:'reject_once',optionId:'deny'}]}});}
  else if(r.id===88){if(r.result?.outcome?.optionId!=='once')process.exit(3);send({method:'session/update',params:{update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'ONCE_ONLY'}}}});send({method:'session/update',params:{update:{sessionUpdate:'usage_update',used:0,size:1048576}}});send({id:turn,result:{stopReason:'end_turn'}});}
 }
@@ -81,6 +81,22 @@ test("native MCP approval is forwarded and final Codex messages survive without 
         )
       ).status,
       "completed",
+    );
+    const beforeFullAccess = requests.length;
+    assert.equal(
+      (
+        await antigravityTurn(
+          { mode: "full-access", prompt: "fixture" },
+          root,
+          context,
+        )
+      ).status,
+      "completed",
+    );
+    assert.equal(
+      requests.length,
+      beforeFullAccess,
+      "full access grants once without an interactive request",
     );
     assert.ok(events.some((e) => e.text === "ONCE_ONLY"));
     const agyContext = events.find(

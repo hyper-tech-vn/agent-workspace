@@ -134,13 +134,16 @@ export async function antigravityTurn(
     }
     emit({ type: "native", id: sessionId });
     replaying = false;
-    // Only advertised modes are selected; native permission requests stay interactive.
-    const mode =
-      task.mode === "full-access"
-        ? "auto"
-        : task.mode === "read-only"
-          ? "plan"
-          : "accept-edits";
+    // "auto" is a separate, rollout-gated OS sandbox feature, not full access.
+    // Full access is supplied by the CLI permission flag and scoped callbacks.
+    // Keep editing in the portable accept-edits mode, without enabling auto.
+    // Restricted tasks retain their native plan/sandbox and approval behavior.
+    const mode = task.mode === "read-only" ? "plan" : "accept-edits";
+    const available = opened.modes?.availableModes;
+    if (Array.isArray(available) && !available.some((item) => item.id === mode))
+      throw Error(
+        `Native Antigravity does not advertise required mode: ${mode}`,
+      );
     await rpc.call("session/set_mode", { sessionId, modeId: mode });
     actualModel = await selectAcpModel(rpc, sessionId, opened, task.model);
     const prompt = [{ type: "text", text: task.prompt }];
