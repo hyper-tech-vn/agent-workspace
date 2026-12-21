@@ -331,12 +331,12 @@ function render() {
   }
   const workspaceInfo = el("dialog", {
     id: "workspace-dialog",
-    class: "panel-dialog workspace-settings-dialog",
+    class: "panel-dialog workspace-settings-dialog brain-dialog",
     "aria-label": "Workspace settings",
   });
   const preferences = el("dialog", {
     id: "preferences-dialog",
-    class: "panel-dialog workspace-settings-dialog",
+    class: "panel-dialog workspace-settings-dialog brain-dialog",
     "aria-label": "Account and settings",
   });
   const workspaceBody = el("div", { class: "workspace-sheet-body" });
@@ -1036,7 +1036,7 @@ function render() {
         ["Repository", project],
         ["Permissions", mode],
       ].map(([label, control]) =>
-        el("label", control === runner && state.runners.filter(r => r.online).length <= 1 ? { style: "display:none" } : {}, el("span", {}, label), control),
+        el("label", control === runner && state.runners.filter(r => r.online).length <= 1 ? { hidden: "" } : {}, el("span", {}, label), control),
       ),
     ),
     el(
