@@ -817,9 +817,12 @@ function render() {
   });
   const error = el("p", { class: "error" });
   error.textContent = state.sendError;
+  const nativeQueue = task?.nativeQueue &&
+    ["running", "waiting-approval"].includes(task.status);
+  const sendLabel = nativeQueue ? "Queue in Codex" : "Send task";
   const submit = el(
     "button",
-    { type: "submit", class: "primary send", "aria-label": "Send task" },
+    { type: "submit", class: "primary send", "aria-label": sendLabel, title: sendLabel },
     composerIcon("send"),
   );
   if (state.busy) {
@@ -834,7 +837,7 @@ function render() {
     state.connection !== "live" ||
     !runner.value ||
     Boolean(
-      task &&
+      task && !nativeQueue &&
       !["completed", "failed", "cancelled", "uncertain"].includes(task.status),
     );
   const sendBlocked = submit.disabled;
@@ -892,7 +895,7 @@ function render() {
       })
     : null;
   stop?.append(composerIcon("stop"));
-  if (running) submit.hidden = true;
+  if (running && !nativeQueue) submit.hidden = true;
   const form = el(
     "form",
     {
@@ -906,6 +909,22 @@ function render() {
         const id = crypto.randomUUID(),
           text = prompt.value,
           origin = state.selected;
+        if (nativeQueue) {
+          try {
+            if (selectedFiles.length) throw Error("Remove attachments to queue this text in Codex.");
+            render();
+            await post("native-follow-up", { id: task.id, requestId: id, prompt: text });
+            const current = document.querySelector("#prompt");
+            if (state.selected === origin && current?.value === text) current.value = "";
+          } catch (error) {
+            if (state.selected === origin) state.sendError = error.message;
+          } finally {
+            state.busy = false;
+            render();
+            await sync();
+          }
+          return;
+        }
         try {
           const request = {
             id,

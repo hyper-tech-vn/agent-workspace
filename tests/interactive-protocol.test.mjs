@@ -12,6 +12,23 @@ for await(const line of createInterface({input:process.stdin})){
  const r=JSON.parse(line);
  if(r.method==='initialize')send({id:r.id,result:{agentCapabilities:{loadSession:true,promptCapabilities:{image:true}}}});
  else if(r.method==='thread/start')send({id:r.id,result:{thread:{id:'codex-fixture'}}});
+ else if(r.method==='thread/queue/list')send({id:r.id,result:{data:[],nextCursor:null}});
+ else if(r.method==='turn/start' && r.params.input?.[0]?.text==='QUEUE_FIXTURE'){
+   if(turn) process.exit(4);
+   turn='initial';
+   send({id:r.id,result:{turn:{id:turn}}});
+ }
+ else if(r.method==='thread/queue/add'){
+   if(turn!=='initial'||r.params.threadId!=='codex-fixture'||r.params.input?.[0]?.text!=='follow up')process.exit(5);
+   const clientId=r.params.clientUserMessageId;
+   send({id:r.id,result:{queuedSubmission:{id:'native-submission',clientUserMessageId:clientId}}});
+   send({method:'turn/completed',params:{threadId:'codex-fixture',turn:{id:turn,status:'completed'}}});
+   turn='follow-up';
+   send({method:'turn/started',params:{threadId:'codex-fixture',turn:{id:turn}}});
+   send({method:'item/completed',params:{threadId:'codex-fixture',item:{id:'follow-up-input',type:'userMessage',clientId}}});
+   send({method:'item/completed',params:{threadId:'codex-fixture',item:{id:'follow-up-answer',type:'agentMessage',text:'FOLLOW_UP_RAN'}}});
+   send({method:'turn/completed',params:{threadId:'codex-fixture',turn:{id:turn,status:'completed'}}});
+ }
  else if(r.method==='turn/start' && r.params.input?.[0]?.text==='QUOTA_FIXTURE'){send({id:r.id,result:{turn:{id:'turn'}}});send({method:'turn/completed',params:{threadId:'codex-fixture',turn:{status:'failed',error:{message:'Native quota exhausted',codexErrorInfo:'usageLimitExceeded'}}}});}
  else if(r.method==='turn/start'){send({id:r.id,result:{turn:{id:'turn'}}});send({id:99,method:'mcpServer/elicitation/request',params:{threadId:'codex-fixture',serverName:'brain',mode:'form',message:'Allow task_context?',requestedSchema:{type:'object',properties:{}}}});}
  else if(r.id===99){if(r.result?.action!=='accept')process.exit(2);send({method:'item/completed',params:{threadId:'codex-fixture',item:{id:'answer',type:'agentMessage',text:'MCP_ALLOWED'}}});send({method:'thread/tokenUsage/updated',params:{threadId:'codex-fixture',tokenUsage:{last:{totalTokens:123},total:{totalTokens:9999},modelContextWindow:400000}}});send({method:'turn/completed',params:{threadId:'codex-fixture',turn:{status:'completed'}}});}
@@ -146,4 +163,59 @@ test("trusted task tools are scoped, delivery intent does not approve external M
     }),
     false,
   );
+});
+
+test("native Codex queues a follow-up on the active thread and streams its turn without another turn/start", async () => {
+  const root = await mkdtemp(join(tmpdir(), "brain-native-queue-"));
+  const oldPath = process.env.PATH;
+  const signal = AbortSignal.timeout(5000);
+  try {
+    await writeFile(join(root, "fake.mjs"), fake);
+    await writeFile(
+      join(root, "codex"),
+      `#!/bin/sh\nexec '${process.execPath}' '${join(root, "fake.mjs")}' codex "$@"\n`,
+      { mode: 0o700 },
+    );
+    process.env.PATH = root + ":" + oldPath;
+    const events = [];
+    let request, acknowledgement;
+    const result = await codexTurn(
+      {
+        prompt: "QUEUE_FIXTURE",
+        mode: "read-only",
+      },
+      root,
+      {
+        signal,
+        emit(event) {
+          events.push(event);
+          if (event.type === "native-queue-ready")
+            request = {
+              requestId: "follow-up-fixture",
+              prompt: "follow up",
+              acknowledge: (receipt) => {
+                acknowledgement = receipt;
+              },
+            };
+        },
+        receiveFollowUp() {
+          const received = request;
+          request = null;
+          return received;
+        },
+      },
+    );
+    assert.equal(result.status, "completed");
+    assert.deepEqual(acknowledgement, {
+      queuedSubmissionId: "native-submission",
+    });
+    assert.ok(
+      events.some(
+        (event) => event.type === "message" && event.text === "FOLLOW_UP_RAN",
+      ),
+    );
+  } finally {
+    process.env.PATH = oldPath;
+    await rm(root, { recursive: true, force: true });
+  }
 });

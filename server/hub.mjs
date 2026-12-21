@@ -495,6 +495,38 @@ const server = createServer(async (req, res) => {
           : null,
       });
     }
+    if (url.pathname === "/api/native-follow-up" && req.method === "POST") {
+      const { id, requestId, prompt } = await input(req);
+      const task = store.task(id);
+      if (!owns(task, actor))
+        return json(res, 404, { error: "Task not found" });
+      if (
+        !/^[0-9a-f-]{36}$/i.test(requestId) ||
+        typeof prompt !== "string" ||
+        !prompt.trim() ||
+        prompt.length > 100000
+      )
+        return json(res, 400, { error: "Invalid follow-up" });
+      if (
+        task.provider !== "codex" ||
+        !task.nativeQueue ||
+        !["running", "waiting-approval"].includes(task.status)
+      )
+        return json(res, 409, {
+          error: "Native Codex queue is unavailable for this turn",
+        });
+      try {
+        const receipt = await extra.call(
+          actor,
+          task.runner,
+          "native-follow-up",
+          { id, requestId, prompt },
+        );
+        return json(res, 200, receipt);
+      } catch (error) {
+        return json(res, 409, { error: error.message });
+      }
+    }
     if (url.pathname === "/api/stop" && req.method === "POST") {
       const { id } = await input(req),
         task = store.task(id);
@@ -710,6 +742,11 @@ wss.on("connection", (socket, req) => {
             );
           if (row.event?.type === "deploy-receipt")
             store.patchTask(task.id, { deployment: row.event.deployment });
+          if (
+            row.event?.type === "native-queue-ready" &&
+            task.provider === "codex"
+          )
+            store.patchTask(task.id, { nativeQueue: true });
           if (row.event?.type === "workspace")
             store.patchTask(task.id, { workspace: row.event.workspace });
           after = Math.max(after, row.seq);
