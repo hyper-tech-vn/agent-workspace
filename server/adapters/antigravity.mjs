@@ -10,7 +10,13 @@ export async function antigravityTurn(
 ) {
   const rpc = new Rpc(
     "agy",
-    ["acp", "--sandbox", "--process-per-session"],
+    [
+      "acp",
+      ...(task.mode === "full-access"
+        ? ["--dangerously-skip-permissions"]
+        : ["--sandbox"]),
+      "--process-per-session",
+    ],
     cwd,
     { jsonrpc: true },
   );
@@ -55,6 +61,12 @@ export async function antigravityTurn(
           (o) => o.kind === "reject_once" || o.kind === "reject_always",
         );
       const scope = p.toolCall?.rawInput;
+      if (option && task.mode === "full-access") {
+        rpc.respond(row.id, {
+          outcome: { outcome: "selected", optionId: option.optionId },
+        });
+        return;
+      }
       if (
         option &&
         p.toolCall?.name === "call_mcp_tool" &&
@@ -123,7 +135,12 @@ export async function antigravityTurn(
     emit({ type: "native", id: sessionId });
     replaying = false;
     // Only advertised modes are selected; native permission requests stay interactive.
-    const mode = task.mode === "read-only" ? "plan" : "accept-edits";
+    const mode =
+      task.mode === "full-access"
+        ? "auto"
+        : task.mode === "read-only"
+          ? "plan"
+          : "accept-edits";
     await rpc.call("session/set_mode", { sessionId, modeId: mode });
     actualModel = await selectAcpModel(rpc, sessionId, opened, task.model);
     const prompt = [{ type: "text", text: task.prompt }];

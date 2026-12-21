@@ -20,7 +20,15 @@ export async function claudeTurn(task, cwd, { emit, approval, signal, mcp }) {
     pathToClaudeCodeExecutable: executable,
     env: nativeEnvironment(),
     abortController,
-    permissionMode: task.mode === "read-only" ? "plan" : "default",
+    permissionMode:
+      task.mode === "full-access"
+        ? "bypassPermissions"
+        : task.mode === "read-only"
+          ? "plan"
+          : "default",
+    ...(task.mode === "full-access"
+      ? { allowDangerouslySkipPermissions: true }
+      : {}),
     settingSources: ["user", "project", "local"],
     includePartialMessages: true,
     ...(task.nativeId ? { resume: task.nativeId } : {}),
@@ -35,6 +43,8 @@ export async function claudeTurn(task, cwd, { emit, approval, signal, mcp }) {
         }
       : {}),
     canUseTool: async (name, input, meta) => {
+      if (task.mode === "full-access" && name !== "AskUserQuestion")
+        return { behavior: "allow", updatedInput: input };
       if (
         name.startsWith("mcp__brain__") &&
         preapprovedTaskTool(name.slice("mcp__brain__".length), task)

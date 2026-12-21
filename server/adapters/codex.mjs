@@ -1,3 +1,4 @@
+import { codexPolicy, fullAccess } from "../permissions.mjs";
 import { nativeQuotaFailure } from "../provider-routing.mjs";
 import { preapprovedTaskTool } from "./trusted-tools.mjs";
 import { codexUsage } from "../usage.mjs";
@@ -108,15 +109,17 @@ export async function codexTurn(task, cwd, { emit, approval, signal, mcp }) {
           });
           return;
         }
-        const decision = await approval.ask({
-          kind: "native",
-          provider: "codex",
-          title: row.method.includes("fileChange")
-            ? "Approve file changes"
-            : "Approve command",
-          details: row.params || {},
-          choices: ["allow-once", "deny"],
-        });
+        const decision = fullAccess(task)
+          ? { allow: true }
+          : await approval.ask({
+              kind: "native",
+              provider: "codex",
+              title: row.method.includes("fileChange")
+                ? "Approve file changes"
+                : "Approve command",
+              details: row.params || {},
+              choices: ["allow-once", "deny"],
+            });
         rpc.respond(row.id, {
           decision: decision.allow ? "accept" : "decline",
         });
@@ -124,13 +127,15 @@ export async function codexTurn(task, cwd, { emit, approval, signal, mcp }) {
         const decision =
           task.mode === "read-only"
             ? { allow: false }
-            : await approval.ask({
-                kind: "native",
-                provider: "codex",
-                title: "Grant requested permissions for this turn",
-                details: row.params,
-                choices: ["allow-turn", "deny"],
-              });
+            : fullAccess(task)
+              ? { allow: true }
+              : await approval.ask({
+                  kind: "native",
+                  provider: "codex",
+                  title: "Grant requested permissions for this turn",
+                  details: row.params,
+                  choices: ["allow-turn", "deny"],
+                });
         rpc.respond(row.id, {
           permissions: decision.allow ? row.params.permissions : {},
           scope: "turn",
@@ -139,11 +144,11 @@ export async function codexTurn(task, cwd, { emit, approval, signal, mcp }) {
       } else if (row.method === "mcpServer/elicitation/request") {
         const p = row.params || {};
         if (
-          p.serverName === "brain" &&
+          (p.serverName === "brain" || fullAccess(task)) &&
           p._meta?.codex_approval_kind === "mcp_tool_call" &&
           ["form", "openai/form", "openaiForm"].includes(p.mode) &&
           Object.keys(p.requestedSchema?.properties || {}).length === 0 &&
-          preapprovedTaskTool(p._meta.tool_name, task)
+          (fullAccess(task) || preapprovedTaskTool(p._meta.tool_name, task))
         ) {
           rpc.respond(row.id, { action: "accept", content: {} });
           return;
@@ -204,10 +209,11 @@ export async function codexTurn(task, cwd, { emit, approval, signal, mcp }) {
       capabilities: { experimentalApi: true },
     });
     rpc.notify("initialized", {});
+    const permissions = codexPolicy(task.mode);
     const policy = {
       cwd,
-      approvalPolicy: "on-request",
-      sandbox: task.mode === "read-only" ? "read-only" : "workspace-write",
+      approvalPolicy: permissions.approvalPolicy,
+      sandbox: permissions.sandbox,
       model: task.model || "gpt-6.2-sol",
     };
     replaying = true;
@@ -228,16 +234,13 @@ export async function codexTurn(task, cwd, { emit, approval, signal, mcp }) {
     const started = await rpc.call("turn/start", {
       threadId,
       input,
-      approvalPolicy: "on-request",
+      approvalPolicy: permissions.approvalPolicy,
       model: task.model || "gpt-6.2-sol",
-      sandboxPolicy:
-        task.mode === "read-only"
-          ? { type: "readOnly", networkAccess: false }
-          : {
-              type: "workspaceWrite",
-              writableRoots: [cwd],
-              networkAccess: false,
-            },
+      sandboxPolicy: permissions.sandboxPolicy || {
+        type: "workspaceWrite",
+        writableRoots: [cwd],
+        networkAccess: false,
+      },
     });
     turnId = started.turn?.id;
     return await result;

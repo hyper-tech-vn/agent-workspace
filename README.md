@@ -61,9 +61,9 @@ skill roots, MCP configuration and provider limitations.
 
 ## Permissions and themes
 
-Read / plan is the default. Edit workspace uses the native provider's edit mode. Interactive adapters relay supported native approval requests to the authenticated owner. Print-mode adapters cannot relay interactive approval. There is no automatic permission bypass. Provider permissions are not equivalent OS sandboxes; use a separate account/container for untrusted code.
+Full access is the default for new conversations: native commands and tools run without routine permission prompts under the runner account. Choose Edit workspace for native sandbox/approval controls, or Read / plan for read-only work. Existing conversations retain their permission mode until you change it after the current turn stops. Full access does not grant OS privileges or bypass authentication, configured read-only repositories, protected worktree operations, deployment intent or production release gates. Provider permissions are not equivalent OS sandboxes; use a separate account/container for untrusted code.
 
-A conversation keeps its runner and permission mode, but you can switch providers after the current run stops. The workspace transfers the task goal and visible context; returning to a provider resumes its own native session and adds the intervening work. A provider switch does not migrate hidden reasoning or grant new permissions. Neutral is the default appearance; optional Codex, Claude and Antigravity accents change colors only.
+A conversation keeps its runner and repository; you can change permissions and switch providers after the current run stops. The workspace transfers the task goal and visible context; returning to a provider resumes its own native session and adds the intervening work. A provider switch does not migrate hidden reasoning or grant new permissions. Neutral is the default appearance; optional Codex, Claude and Antigravity accents change colors only.
 
 ## Remote deployment
 

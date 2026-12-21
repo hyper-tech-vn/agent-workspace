@@ -1,3 +1,4 @@
+import { composerIcon, resizePrompt, dictationButton } from "./composer.js";
 import { conversations, conversationTitle } from "./conversations.js";
 import { openSettings } from "./settings.js";
 import {
@@ -203,7 +204,10 @@ function render() {
       (state.selected || "")
         ? document.querySelector("#provider").value
         : undefined,
-    oldMode = document.querySelector("#mode")?.value;
+    oldMode =
+      document.querySelector("#mode")?.dataset.chat === (state.selected || "")
+        ? document.querySelector("#mode").value
+        : undefined;
   root.replaceChildren();
   const task = state.tasks.find((t) => t.id === state.selected),
     detail = state.detail;
@@ -580,15 +584,17 @@ function render() {
     [
       ["read-only", "Read / plan"],
       ["workspace-write", "Edit workspace"],
+      ["full-access", "Full access"],
     ],
-    task?.mode || oldMode,
+    oldMode ?? task?.mode ?? "full-access",
   );
   mode.id = "mode";
+  mode.dataset.chat = state.selected || "";
   const updateDeploy = () => {
     const profile = state.runners
       .find((r) => r.id === runner.value)
       ?.projects?.find((p) => p.id === project.value);
-    deploy.disabled = mode.value !== "workspace-write" || !profile?.deploy;
+    deploy.disabled = mode.value === "read-only" || !profile?.deploy;
     deploy.title = deploy.disabled
       ? "Choose an editable repository with deployment configured"
       : "Run tests, push, follow release gates and verify production";
@@ -606,7 +612,9 @@ function render() {
       "cancelled",
       "uncertain",
     ].includes(task.status);
-    mode.disabled = true;
+    mode.disabled = !["completed", "failed", "cancelled", "uncertain"].includes(
+      task.status,
+    );
   }
   const metering = el("div");
   const updateMetering = () =>
@@ -639,15 +647,19 @@ function render() {
   const prompt = el("textarea", {
     id: "prompt",
     placeholder: "Describe a task…",
-    rows: "2",
+    rows: "1",
     "aria-label": "Message",
   });
   prompt.value = savedDraft;
+  prompt.addEventListener("input", () => resizePrompt(prompt));
+  requestAnimationFrame(() => {
+    if (prompt.isConnected) resizePrompt(prompt);
+  });
   const error = el("p", { class: "error" });
   const submit = el(
     "button",
     { type: "submit", class: "primary send", "aria-label": "Send task" },
-    "↑",
+    composerIcon("send"),
   );
   submit.disabled =
     state.busy ||
@@ -657,6 +669,63 @@ function render() {
     Boolean(
       task && !["completed", "failed", "cancelled"].includes(task.status),
     );
+  const sendBlocked = submit.disabled;
+  const updateSubmit = () => {
+    submit.disabled = sendBlocked || !prompt.value.trim();
+  };
+  prompt.addEventListener("input", updateSubmit);
+  prompt.addEventListener("keydown", (event) => {
+    if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !event.isComposing &&
+      matchMedia("(pointer:fine)").matches &&
+      !submit.disabled
+    ) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  });
+  updateSubmit();
+  const permissionButton = button(
+    "",
+    () => {
+      if (matchMedia("(max-width: 700px)").matches)
+        document.body.classList.add("nav-open");
+      mode.focus();
+    },
+    { class: "composer-icon permission-button" },
+  );
+  permissionButton.append(composerIcon("shield"));
+  const updatePermissionButton = () => {
+    const label = "Permissions: " + mode.selectedOptions[0].textContent;
+    permissionButton.title = label;
+    permissionButton.setAttribute("aria-label", label);
+    permissionButton.dataset.mode = mode.value;
+  };
+  mode.addEventListener("change", updatePermissionButton);
+  updatePermissionButton();
+  const attach = button(
+    "",
+    () => document.querySelector("#file-upload").click(),
+    {
+      class: "composer-icon attach-button",
+      title: "Attach files",
+      "aria-label": "Attach files",
+    },
+  );
+  attach.append(composerIcon("plus"));
+  const running =
+    task && ["queued", "running", "waiting-approval"].includes(task.status);
+  const stop = running
+    ? button("", () => post("stop", { id: task.id }), {
+        class: "composer-icon stop-button",
+        title: "Stop task",
+        "aria-label": "Stop task",
+      })
+    : null;
+  stop?.append(composerIcon("stop"));
+  if (running) submit.hidden = true;
   const form = el(
     "form",
     {
@@ -715,11 +784,17 @@ function render() {
     el(
       "div",
       { class: "composer-tools" },
-      el("label", { class: "deploy-toggle" }, deploy, "Deploy khi hoàn tất"),
-      button("Attach", () => document.querySelector("#file-upload").click()),
-      task && ["queued", "running", "waiting-approval"].includes(task.status)
-        ? button("Stop", () => post("stop", { id: task.id }))
-        : null,
+      attach,
+      permissionButton,
+      el(
+        "label",
+        { class: "deploy-toggle", title: "Deploy khi hoàn tất" },
+        deploy,
+        "Deploy",
+      ),
+      el("span", { class: "composer-spacer" }),
+      dictationButton(prompt, error),
+      stop,
       submit,
     ),
     error,
