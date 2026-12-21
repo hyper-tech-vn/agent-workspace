@@ -555,11 +555,11 @@ function render() {
       button("Continue from checkpoint", () => {
         recoveryRequested = true;
         const field = document.querySelector("#prompt");
-        field.value =
-          "Reconcile the interrupted run using the checkpoint, Git state and native receipts before continuing. Do not repeat unverified external writes.";
+        if (!field.value.trim())
+          field.value =
+            "Reconcile the interrupted run using the checkpoint, Git state and native receipts before continuing. Do not repeat unverified external writes.";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
         field.focus();
-        const send = document.querySelector(".send");
-        if (send) send.disabled = false;
       }),
     );
   messages.append(messageTail);
@@ -739,7 +739,8 @@ function render() {
     state.connection !== "live" ||
     !runner.value ||
     Boolean(
-      task && !["completed", "failed", "cancelled"].includes(task.status),
+      task &&
+      !["completed", "failed", "cancelled", "uncertain"].includes(task.status),
     );
   const sendBlocked = submit.disabled;
   const updateSubmit = () => {
@@ -821,7 +822,8 @@ function render() {
             previous: task?.id,
             project: project.value || undefined,
             deploy: deploy.checked,
-            recover: recoveryRequested,
+            // A new explicit Send continues an interrupted task; never replay it automatically.
+            recover: recoveryRequested || task?.status === "uncertain",
             files: selectedFiles.map((f) => f.id),
           };
           saveOutbox(state.owner, request);

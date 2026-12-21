@@ -149,3 +149,58 @@ test("native resume receives changed shared skills and project instruction refer
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("explicit recovery refreshes the checkpoint even when reusing the interrupted native session", async () => {
+  const root = await mkdtemp(join(tmpdir(), "workspace-recovery-")),
+    store = new Store(":memory:");
+  try {
+    await writeFile(join(root, "AGENTS.md"), "Preserve external writes.");
+    store.add({
+      id: "original",
+      runner: "runner",
+      provider: "codex",
+      mode: "full-access",
+      prompt: "Original task",
+    });
+    store.status("original", "completed", "original-native");
+    store.event("original", {
+      type: "message",
+      text: "Prior provider result must survive recovery",
+    });
+    store.add({
+      id: "interrupted",
+      previous: "original",
+      runner: "runner",
+      provider: "antigravity",
+      mode: "full-access",
+      prompt: "Review the fixture",
+    });
+    store.status("interrupted", "uncertain", "same-native");
+    store.set("checkpoint:original", {
+      version: 1,
+      lastRun: { summary: "External write receipt is unverified" },
+      next: ["Verify receipt before retry"],
+    });
+    const turn = await prepareTurn(
+      store,
+      {
+        id: "followup",
+        previous: "interrupted",
+        runner: "runner",
+        provider: "antigravity",
+        mode: "full-access",
+        recover: true,
+        prompt: "Continue please",
+      },
+      root,
+    );
+    assert.equal(turn.nativeId, "same-native");
+    assert.match(turn.prompt, /Prior provider result must survive recovery/);
+    assert.match(turn.prompt, /External write receipt is unverified/);
+    assert.match(turn.prompt, /Do not repeat unverified external writes/);
+    assert.match(turn.prompt, /Continue please$/);
+  } finally {
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
