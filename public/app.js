@@ -1,3 +1,8 @@
+import {
+  updateTranscript,
+  disposeTranscript,
+  refreshElapsedTimes,
+} from "./chat-stream.js";
 import { composerIcon, resizePrompt, dictationButton } from "./composer.js";
 import { conversations, conversationTitle } from "./conversations.js";
 import { openSettings } from "./settings.js";
@@ -21,6 +26,9 @@ const state = {
   tasks: [],
   selected: localStorage.getItem("workspace.chat") || "",
   detail: null,
+  pendingSend: null,
+  sendError: "",
+  refreshError: "",
   connection: "connecting",
   busy: false,
   authenticated: false,
@@ -34,12 +42,73 @@ let source,
   syncing = false,
   pending = false,
   refreshTimer;
+let syncRetryTimer,
+  syncFailures = 0,
+  nextSyncAt = 0;
 let agentDetailsOpen = false;
+let workspaceControlsOpen =
+  localStorage.getItem("workspace.controls.open") === "true";
 const drafts = new Map();
 const fileDrafts = new Map();
 let selectedFiles = [],
   recoveryRequested = false;
-let lastRenderedView = null;
+let lastRenderedView = null,
+  lastLayout = null,
+  refreshMetering = null,
+  lastUsage = null;
+const detailCache = new Map();
+const pendingForView = () => {
+  const p = state.pendingSend;
+  return p &&
+    (state.selected === p.id ||
+      state.selected === p.origin ||
+      state.detail?.history?.some((turn) => turn.task.id === p.previous))
+    ? p
+    : null;
+};
+const layoutSignature = () =>
+  JSON.stringify({
+    ...state,
+    detail: state.detail
+      ? {
+          ...state.detail,
+          events: undefined,
+          history: state.detail.history?.map((turn) => ({
+            ...turn,
+            events: undefined,
+          })),
+        }
+      : null,
+  });
+const transcriptHelpers = () => ({ el, button, fileCard, earlierActivity });
+function updateView() {
+  if (lastRenderedView === viewSignature()) {
+    refreshRelativeTimes();
+    return;
+  }
+  const messages = document.querySelector(".messages");
+  if (lastLayout === layoutSignature() && messages && state.selected) {
+    updateTranscript(
+      messages,
+      {
+        task: state.tasks.find((t) => t.id === state.selected),
+        detail: state.detail,
+        pendingSend: pendingForView(),
+        connection: state.connection,
+      },
+      transcriptHelpers(),
+    );
+    const usage = (state.detail?.events || [])
+      .filter((r) => r.event.type === "provider-usage")
+      .at(-1)?.seq;
+    if (usage !== lastUsage) {
+      refreshMetering?.();
+      lastUsage = usage;
+    }
+    lastRenderedView = viewSignature();
+    refreshRelativeTimes();
+  } else render();
+}
 const viewSignature = () =>
   JSON.stringify([state, localStorage.getItem("workspace.pending")]);
 function refreshRelativeTimes() {
@@ -94,6 +163,8 @@ const post = (path, data) =>
   api(path, { method: "POST", body: JSON.stringify(data) });
 function login() {
   source?.close();
+  disposeTranscript(document.querySelector(".messages"));
+  detailCache.clear();
   root.replaceChildren();
   if (state.loginMethod === "oidc") {
     root.append(
@@ -163,9 +234,14 @@ function setSelected(id) {
   state.selected = id;
   localStorage.setItem("workspace.chat", id);
   history.replaceState(null, "", id ? "?task=" + encodeURIComponent(id) : "/");
-  state.detail = null;
+  if (state.detail)
+    detailCache.set(state.detail.task?.id || state.selected, state.detail);
+  while (detailCache.size > 6)
+    detailCache.delete(detailCache.keys().next().value);
+  state.detail = detailCache.get(id) || null;
+  render();
   void sync();
-  document.body.classList.remove("nav-open");
+  setSidebarOpen(false);
 }
 function select(label, items, value) {
   const node = el("select", { "aria-label": label });
@@ -177,6 +253,7 @@ function select(label, items, value) {
 function render() {
   if (!state.authenticated) return;
   lastRenderedView = viewSignature();
+  lastLayout = layoutSignature();
   const focused = document.activeElement,
     focusId = focused?.id,
     selection =
@@ -218,12 +295,13 @@ function render() {
       "header",
       {},
       el("strong", {}, "◈ " + state.name),
-      button("×", () => document.body.classList.remove("nav-open"), {
-        class: "mobile-only",
+      button("‹", () => setSidebarOpen(false), {
+        class: "sidebar-close",
         "aria-label": "Close sidebar",
       }),
     ),
     button("+ New conversation", () => setSelected(""), { class: "new" }),
+    el("div", { id: "provider-switch-slot" }),
     el("div", { class: "section-label" }, "CONVERSATIONS"),
   );
   const chatList = el("nav", {
@@ -250,50 +328,93 @@ function render() {
       ),
     );
   }
-  const workspaceInfo = el("section", {
-    class: "sidebar-workspace",
-    "aria-label": "Workspace controls",
+  const workspaceInfo = el(
+    "details",
+    {
+      class: "sidebar-workspace",
+      "aria-label": "Workspace configuration",
+    },
+    el(
+      "summary",
+      {},
+      el("span", {}, "Workspace & settings"),
+      el(
+        "span",
+        { class: "workspace-summary-context" },
+        task?.project || "Configure",
+      ),
+    ),
+  );
+  workspaceInfo.open = workspaceControlsOpen;
+  workspaceInfo.addEventListener("toggle", () => {
+    workspaceControlsOpen = workspaceInfo.open;
+    localStorage.setItem(
+      "workspace.controls.open",
+      String(workspaceControlsOpen),
+    );
   });
   sidebar.append(chatList, workspaceInfo);
+  const sidebarPreferences = el(
+    "div",
+    { class: "sidebar-preferences" },
+    button("Settings", () => openSettings(api, post, state.runners, sync)),
+    button("Connect a runner", pair),
+    state.archiveUrl
+      ? el(
+          "a",
+          {
+            href: state.archiveUrl,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            class: "archive-link",
+          },
+          "Previous conversations",
+        )
+      : null,
+    el(
+      "small",
+      { class: "muted" },
+      `${state.runners.filter((r) => r.online).length} runners online`,
+    ),
+    themePicker(),
+  );
+  const account = state.accountLabel || state.owner || "Local owner";
   sidebar.append(
     el(
       "footer",
-      {},
-      button("Settings", () => openSettings(api, post, state.runners, sync)),
-      button("Connect a runner", pair),
-      state.archiveUrl
-        ? el(
-            "a",
-            {
-              href: state.archiveUrl,
-              target: "_blank",
-              rel: "noopener noreferrer",
-              class: "archive-link",
-            },
-            "Previous conversations",
-          )
-        : null,
+      { class: "sidebar-account" },
       el(
-        "p",
-        {},
-        `${state.runners.filter((r) => r.online).length} runners online`,
+        "span",
+        { class: "account-avatar", "aria-hidden": "true" },
+        account.slice(0, 1).toUpperCase(),
       ),
-      themePicker(),
       el(
-        "small",
-        { class: "muted", "aria-label": "Web account" },
-        "Web account: " + (state.accountLabel || state.owner || "Local owner"),
+        "div",
+        {
+          class: "account-identity",
+          "aria-label": "Web account",
+          title: account,
+        },
+        el("strong", {}, account.split("@")[0]),
+        el("small", {}, "Signed in"),
       ),
-      button("Sign out", async () => {
-        await post("logout", {});
-        clearOutbox();
-        drafts.clear();
-        fileDrafts.clear();
-        selectedFiles = [];
-        state.authenticated = false;
-        selectedFiles = [];
-        login();
-      }),
+      button(
+        "↪",
+        async () => {
+          await post("logout", {});
+          clearOutbox();
+          drafts.clear();
+          fileDrafts.clear();
+          selectedFiles = [];
+          state.authenticated = false;
+          login();
+        },
+        {
+          class: "account-signout",
+          "aria-label": "Sign out",
+          title: "Sign out",
+        },
+      ),
     ),
   );
   const selectedConversation = conversations(state.tasks).find(
@@ -308,9 +429,10 @@ function render() {
     el(
       "header",
       { class: "topbar" },
-      button("☰", () => document.body.classList.toggle("nav-open"), {
-        class: "mobile-only",
-        "aria-label": "Open sidebar",
+      button("☰", () => setSidebarOpen(!sidebarOpen()), {
+        class: "sidebar-toggle",
+        "data-sidebar-toggle": "",
+        "aria-label": "Toggle sidebar",
       }),
       el("strong", {}, title),
       el(
@@ -332,7 +454,19 @@ function render() {
         "Received tasks keep running on your runner. Reconnecting only refreshes their status.",
       ),
     );
-  const uncertain = localStorage.getItem("workspace.pending");
+  if (state.refreshError && state.connection === "live")
+    main.append(
+      el(
+        "div",
+        { class: "notice refresh-notice", role: "status" },
+        state.refreshError,
+        button("Retry", () => {
+          nextSyncAt = 0;
+          void sync();
+        }),
+      ),
+    );
+  const uncertain = !state.busy && localStorage.getItem("workspace.pending");
   if (uncertain)
     main.append(
       el(
@@ -350,8 +484,19 @@ function render() {
             }),
       ),
     );
-  const messages = el("section", { class: "messages", "aria-live": "polite" });
-  if (!task)
+  const reuseMessages = oldMessages?.dataset.chat === state.selected;
+  if (oldMessages && !reuseMessages) disposeTranscript(oldMessages);
+  const messages = reuseMessages
+    ? oldMessages
+    : el("section", {
+        class: "messages",
+        "aria-label": "Conversation",
+        "data-chat": state.selected,
+      });
+  messages.querySelector(".transcript-extra")?.remove();
+  if (!task && !pendingForView()) {
+    disposeTranscript(messages);
+    messages.replaceChildren();
     messages.append(
       el(
         "div",
@@ -380,136 +525,24 @@ function render() {
         ),
       ),
     );
-  else {
-    const chain = detail?.history || [{ task, events: detail?.events || [] }];
-    for (const turn of chain) {
-      const item = turn.task;
-      messages.append(el("article", { class: "user-message" }, item.prompt));
-      if (turn.eventsTruncated)
-        messages.append(
-          button("View earlier activity", () => {
-            const dialog = el("dialog", { class: "panel-dialog" }),
-              body = el("section", { class: "panel-body" }),
-              close = button("Close", () => dialog.close());
-            let before = turn.events[0]?.seq;
-            const load = button("Load earlier", async () => {
-              load.disabled = true;
-              try {
-                const data = await api(
-                  "task-events?id=" +
-                    encodeURIComponent(item.id) +
-                    "&before=" +
-                    before,
-                );
-                for (const row of [...data.events].reverse())
-                  body.prepend(
-                    el(
-                      "pre",
-                      { class: "file-preview" },
-                      JSON.stringify(row.event, null, 2),
-                    ),
-                  );
-                before = data.before;
-                load.disabled = !before;
-              } catch (error) {
-                body.append(el("p", { class: "error" }, error.message));
-              }
-            });
-            dialog.append(
-              el(
-                "header",
-                {},
-                el("strong", {}, "Durable earlier activity"),
-                close,
-              ),
-              load,
-              body,
-            );
-            dialog.addEventListener("close", () => dialog.remove());
-            document.body.append(dialog);
-            dialog.showModal();
-            load.click();
-          }),
-        );
-
-      if (item.files?.length)
-        messages.append(
-          el("div", { class: "files-row" }, ...item.files.map(fileCard)),
-        );
-      let answer = "",
-        activities = [];
-      for (const row of turn.events) {
-        const e = row.event;
-        if (e.type === "delta") answer += e.text || "";
-        if (e.type === "message")
-          answer = e.replace
-            ? e.text
-            : answer + (answer ? "\n\n" : "") + e.text;
-        if (e.type === "activity") activities.push(e.text);
-        if (e.type === "error") activities.push("Error: " + e.text);
-        if (e.type === "handoff" && e.from !== e.to)
-          messages.append(
-            el(
-              "p",
-              { class: "task-status" },
-              `${e.from} → ${e.to} · shared task context · ${e.resumed ? "resumed native session" : "new native session"}`,
-            ),
-          );
-      }
-      if (item.deployment)
-        messages.append(
-          el(
-            "details",
-            {},
-            el("summary", {}, "Deploy · " + item.deployment.status),
-            el(
-              "pre",
-              { class: "file-preview" },
-              JSON.stringify(item.deployment, null, 2),
-            ),
-          ),
-        );
-      for (const row of turn.events)
-        if (row.event.type === "artifact")
-          messages.append(fileCard(row.event.file));
-      if (activities.length)
-        messages.append(
-          el(
-            "details",
-            {},
-            el("summary", {}, `${activities.length} activity updates`),
-            ...activities.map((t) => el("p", {}, t)),
-          ),
-        );
-      if (answer)
-        messages.append(
-          el(
-            "article",
-            { class: "agent-message" },
-            el("small", {}, item.provider),
-            el("div", { class: "answer" }, answer),
-            button("Copy", () => navigator.clipboard.writeText(answer), {
-              class: "copy",
-            }),
-          ),
-        );
-      messages.append(
-        el(
-          "p",
-          { class: "task-status" },
-          ["queued", "running", "waiting-approval"].includes(item.status)
-            ? "◌ Running on your machine. You can close this page."
-            : item.status === "uncertain"
-              ? "Worker interrupted. Inspect the checkpoint before continuing; no action was replayed."
-              : item.status,
-        ),
-      );
-    }
+  } else {
+    messages.querySelector(".welcome")?.remove();
+    updateTranscript(
+      messages,
+      {
+        task,
+        detail,
+        pendingSend: pendingForView(),
+        connection: state.connection,
+      },
+      transcriptHelpers(),
+    );
   }
+  const messageTail = el("div", { class: "transcript-extra" });
   for (const a of detail?.approvals || [])
-    messages.append(approvalCard(a, post, sync));
+    messageTail.append(approvalCard(a, post, sync));
   if (detail?.checkpoint)
-    messages.append(
+    messageTail.append(
       el(
         "details",
         {},
@@ -518,7 +551,7 @@ function render() {
       ),
     );
   if (task?.status === "uncertain")
-    messages.append(
+    messageTail.append(
       button("Continue from checkpoint", () => {
         recoveryRequested = true;
         const field = document.querySelector("#prompt");
@@ -529,6 +562,7 @@ function render() {
         if (send) send.disabled = false;
       }),
     );
+  messages.append(messageTail);
   main.append(messages);
   const runner = select(
     "Runner",
@@ -578,7 +612,11 @@ function render() {
     "aria-label": "Deploy khi hoàn tất",
     "data-chat": state.selected || "",
   });
-  deploy.checked = oldDeploy ?? task?.deploy ?? false;
+  const fixedDeployIntent =
+    task && ["queued", "running", "waiting-approval"].includes(task.status);
+  deploy.checked = fixedDeployIntent
+    ? task.deploy === true
+    : (oldDeploy ?? task?.deploy ?? pendingForView()?.deploy ?? false);
   const mode = select(
     "Permissions",
     [
@@ -594,11 +632,14 @@ function render() {
     const profile = state.runners
       .find((r) => r.id === runner.value)
       ?.projects?.find((p) => p.id === project.value);
-    deploy.disabled = mode.value === "read-only" || !profile?.deploy;
-    deploy.title = deploy.disabled
-      ? "Choose an editable repository with deployment configured"
-      : "Run tests, push, follow release gates and verify production";
-    if (deploy.disabled) deploy.checked = false;
+    deploy.disabled =
+      fixedDeployIntent || mode.value === "read-only" || !profile?.deploy;
+    deploy.title = fixedDeployIntent
+      ? "This run keeps its saved deployment intent. Configure the next turn after it finishes."
+      : deploy.disabled
+        ? "Choose an editable repository with deployment configured"
+        : "Run tests, push, follow release gates and verify production";
+    if (deploy.disabled && !fixedDeployIntent) deploy.checked = false;
   };
   mode.addEventListener("change", updateDeploy);
   project.addEventListener("change", updateDeploy);
@@ -616,6 +657,29 @@ function render() {
       task.status,
     );
   }
+  provider.classList.add("provider-switch-select");
+  provider.title = provider.disabled
+    ? "Wait for the current task to stop before switching provider"
+    : "Switch provider and continue this conversation";
+  sidebar
+    .querySelector("#provider-switch-slot")
+    .append(
+      el(
+        "label",
+        { class: "provider-switch" },
+        el(
+          "span",
+          { class: "provider-switch-heading" },
+          "Agent",
+          el(
+            "small",
+            {},
+            provider.disabled ? "Task running" : "Switch provider",
+          ),
+        ),
+        provider,
+      ),
+    );
   const metering = el("div");
   const updateMetering = () =>
     metering.replaceChildren(
@@ -644,6 +708,7 @@ function render() {
   provider.addEventListener("change", updateMetering);
   runner.addEventListener("change", updateMetering);
   updateMetering();
+  refreshMetering = updateMetering;
   const prompt = el("textarea", {
     id: "prompt",
     placeholder: "Describe a task…",
@@ -656,11 +721,18 @@ function render() {
     if (prompt.isConnected) resizePrompt(prompt);
   });
   const error = el("p", { class: "error" });
+  error.textContent = state.sendError;
   const submit = el(
     "button",
     { type: "submit", class: "primary send", "aria-label": "Send task" },
     composerIcon("send"),
   );
+  if (state.busy) {
+    submit.replaceChildren(
+      el("span", { class: "send-spinner", "aria-hidden": "true" }),
+    );
+    submit.setAttribute("aria-label", "Sending task");
+  }
   submit.disabled =
     state.busy ||
     Boolean(uncertain) ||
@@ -690,8 +762,8 @@ function render() {
   const permissionButton = button(
     "",
     () => {
-      if (matchMedia("(max-width: 700px)").matches)
-        document.body.classList.add("nav-open");
+      setSidebarOpen(true);
+      workspaceInfo.open = true;
       mode.focus();
     },
     { class: "composer-icon permission-button" },
@@ -734,9 +806,11 @@ function render() {
         e.preventDefault();
         if (state.busy || !prompt.value.trim() || submit.disabled) return;
         state.busy = true;
+        state.sendError = "";
         submit.disabled = true;
         const id = crypto.randomUUID(),
-          text = prompt.value;
+          text = prompt.value,
+          origin = state.selected;
         try {
           const request = {
             id,
@@ -751,16 +825,37 @@ function render() {
             files: selectedFiles.map((f) => f.id),
           };
           saveOutbox(state.owner, request);
-          await post("tasks", request);
-          clearOutbox();
+          state.pendingSend = {
+            ...request,
+            origin,
+            files: selectedFiles.map((file) => ({ ...file })),
+            created: Date.now(),
+          };
           prompt.value = "";
-          selectedFiles = [];
+          render();
+          await post("tasks", request);
+          if (state.pendingSend?.id === id)
+            state.pendingSend.acknowledged = true;
+          clearOutbox();
           state.busy = false;
-          setSelected(id);
+          fileDrafts.set(origin, []);
+          if (state.selected === origin || state.selected === id) {
+            const sent = new Set(request.files);
+            selectedFiles = selectedFiles.filter((file) => !sent.has(file.id));
+            drafts.set(id, document.querySelector("#prompt")?.value || "");
+            fileDrafts.set(id, selectedFiles);
+            setSelected(id);
+          } else await sync();
         } catch (e) {
           state.busy = false;
-          error.textContent =
-            e.message + " Check conversation history before sending again.";
+          const confirmed = state.tasks.some((t) => t.id === id);
+          state.sendError = confirmed
+            ? ""
+            : e.message + " Check conversation history before sending again.";
+          if (confirmed) clearOutbox();
+          else if (state.pendingSend?.id === id)
+            state.pendingSend.failed = true;
+          render();
           await sync();
         }
       },
@@ -815,14 +910,12 @@ function render() {
     agentDetailsOpen = agentDetails.open;
   });
   workspaceInfo.append(
-    el("div", { class: "section-label" }, "WORKSPACE"),
     el(
       "div",
       { class: "workspace-selectors" },
       ...[
         ["Runner", runner],
         ["Repository", project],
-        ["Agent", provider],
         ["Permissions", mode],
       ].map(([label, control]) =>
         el("label", {}, el("span", {}, label), control),
@@ -837,6 +930,7 @@ function render() {
         : null,
     ),
     agentDetails,
+    sidebarPreferences,
   );
   const upload = el("input", {
     type: "file",
@@ -879,7 +973,16 @@ function render() {
     }
   });
   main.append(form);
-  root.append(sidebar, main);
+  root.append(
+    sidebar,
+    button("", () => setSidebarOpen(false), {
+      class: "sidebar-backdrop",
+      "aria-label": "Close sidebar",
+      tabindex: "-1",
+    }),
+    main,
+  );
+  syncSidebarState();
   messages.scrollTop = atBottom ? messages.scrollHeight : scroll;
   const restored = focusId && document.getElementById(focusId);
   if (restored) {
@@ -951,6 +1054,7 @@ function pair() {
   dialog.showModal();
 }
 async function sync() {
+  if (Date.now() < nextSyncAt) return;
   if (syncing) {
     pending = true;
     return;
@@ -968,6 +1072,8 @@ async function sync() {
         selectedFiles = [];
         state.selected = "";
         state.detail = null;
+        state.pendingSend = null;
+        detailCache.clear();
         localStorage.removeItem("workspace.chat");
       }
       if (data.owner) localStorage.setItem("workspace.owner", data.owner);
@@ -1003,16 +1109,33 @@ async function sync() {
         }
         if (received) {
           clearOutbox();
+          state.sendError = "";
           if (!state.selected) {
             state.tasks.push(received);
             setSelected(id);
           }
         }
       }
-      if (lastRenderedView !== viewSignature()) render();
-      else refreshRelativeTimes();
+      if (
+        state.pendingSend &&
+        state.tasks.some((t) => t.id === state.pendingSend.id)
+      )
+        state.pendingSend = null;
+      state.refreshError = "";
+      syncFailures = 0;
+      nextSyncAt = 0;
+      clearTimeout(syncRetryTimer);
+      updateView();
     } while (pending);
   } catch {
+    if (state.authenticated) {
+      state.refreshError = "Updates delayed. Retrying…";
+      nextSyncAt =
+        Date.now() + Math.min(30000, 1000 * 2 ** Math.min(syncFailures++, 5));
+      clearTimeout(syncRetryTimer);
+      syncRetryTimer = setTimeout(() => void sync(), nextSyncAt - Date.now());
+      render();
+    }
   } finally {
     syncing = false;
   }
@@ -1084,6 +1207,8 @@ async function initialize() {
     connect();
   } catch {
     state.connection = "reconnecting";
+    const boot = document.querySelector(".boot-message");
+    if (boot) boot.textContent = "Reconnecting to your workspace…";
     retry = setTimeout(initialize, 3000);
   }
 }
@@ -1091,3 +1216,97 @@ void initialize();
 setInterval(() => {
   if (!document.hidden) void sync();
 }, 30000);
+
+function earlierActivity(item, entry) {
+  const dialog = el("dialog", { class: "panel-dialog" }),
+    body = el("section", { class: "panel-body" });
+  let before = entry.events[0]?.seq;
+  const load = button("Load earlier", async () => {
+    load.disabled = true;
+    try {
+      const data = await api(
+        "task-events?id=" + encodeURIComponent(item.id) + "&before=" + before,
+      );
+      for (const row of [...data.events].reverse())
+        body.prepend(
+          el(
+            "pre",
+            { class: "file-preview" },
+            JSON.stringify(row.event, null, 2),
+          ),
+        );
+      before = data.before;
+      load.disabled = !before;
+    } catch (error) {
+      body.append(el("p", { class: "error" }, error.message));
+    }
+  });
+  dialog.append(
+    el(
+      "header",
+      {},
+      el("strong", {}, "Earlier activity"),
+      button("Close", () => dialog.close()),
+    ),
+    load,
+    body,
+  );
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  load.click();
+}
+setInterval(refreshElapsedTimes, 1000);
+function sidebarOpen() {
+  if (!document.querySelector(".sidebar")) return false;
+  return matchMedia("(max-width:700px)").matches
+    ? document.body.classList.contains("nav-open")
+    : !document.body.classList.contains("nav-collapsed");
+}
+function syncSidebarState() {
+  const mobile = matchMedia("(max-width:700px)").matches,
+    open = sidebarOpen();
+  const overlay = document.querySelector(".sidebar-backdrop"),
+    main = document.querySelector("main");
+  if (overlay) overlay.hidden = !mobile || !open;
+  if (main) main.inert = mobile && open;
+  const sidebar = document.querySelector(".sidebar");
+  if (sidebar) {
+    sidebar.inert = !open;
+    sidebar.setAttribute("aria-hidden", String(!open));
+  }
+  document
+    .querySelector("[data-sidebar-toggle]")
+    ?.setAttribute("aria-expanded", String(open));
+}
+function setSidebarOpen(open) {
+  if (matchMedia("(max-width:700px)").matches)
+    document.body.classList.toggle("nav-open", open);
+  else {
+    document.body.classList.toggle("nav-collapsed", !open);
+    localStorage.setItem("workspace.sidebar.collapsed", String(!open));
+  }
+  syncSidebarState();
+  if (open && matchMedia("(max-width:700px)").matches)
+    document.querySelector(".sidebar-close")?.focus({ preventScroll: true });
+}
+if (localStorage.getItem("workspace.sidebar.collapsed") === "true")
+  document.body.classList.add("nav-collapsed");
+document.addEventListener("click", (event) => {
+  if (
+    sidebarOpen() &&
+    !event.target.closest(".sidebar, [data-sidebar-toggle], dialog")
+  )
+    setSidebarOpen(false);
+});
+document.addEventListener("keydown", (event) => {
+  if (
+    event.key === "Escape" &&
+    sidebarOpen() &&
+    !document.querySelector("dialog[open]")
+  ) {
+    setSidebarOpen(false);
+    document.querySelector("[data-sidebar-toggle]")?.focus();
+  }
+});
+addEventListener("resize", syncSidebarState);

@@ -1,0 +1,100 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { turnPresentation, richBlocks } from "../public/chat-stream.js";
+
+test("chat phase follows native status and the latest visible event", () => {
+  const task = { status: "running" },
+    rows = [];
+  assert.equal(turnPresentation(task, rows).phase, "Thinking");
+  rows.push({
+    seq: 1,
+    event: { type: "activity", text: "Running native command" },
+  });
+  assert.equal(turnPresentation(task, rows).phase, "Working");
+  rows.push({ seq: 2, event: { type: "delta", text: "Hello" } });
+  assert.equal(turnPresentation(task, rows).phase, "Responding");
+  rows.push({ seq: 3, event: { type: "delta", text: " world" } });
+  assert.equal(turnPresentation(task, rows).answer, "Hello world");
+  rows.push({
+    seq: 4,
+    event: { type: "activity", text: "Testing the change" },
+  });
+  assert.equal(turnPresentation(task, rows).phase, "Working");
+  rows.push({
+    seq: 5,
+    event: {
+      type: "tool-result",
+      tool: "command",
+      exitCode: 0,
+      text: "Tests passed",
+    },
+  });
+  assert.equal(turnPresentation(task, rows).phase, "Thinking");
+  assert.equal(
+    turnPresentation(task, rows).activities.at(-1).detail,
+    "Tests passed",
+  );
+  assert.equal(
+    turnPresentation({ status: "waiting-approval" }, rows).phase,
+    "Waiting for your approval",
+  );
+  assert.equal(turnPresentation({ status: "queued" }, rows).phase, "Queued");
+  assert.equal(turnPresentation({ status: "completed" }, rows).running, false);
+  assert.equal(
+    turnPresentation({ status: "uncertain" }, rows).phase,
+    "Interrupted · check checkpoint",
+  );
+});
+
+test("reconnect snapshots derive the response without accumulating duplicate deltas", () => {
+  const rows = [
+    { seq: 1, event: { type: "delta", text: "draft" } },
+    {
+      seq: 2,
+      event: { type: "message", replace: true, text: "Final response" },
+    },
+  ];
+  const first = turnPresentation({ status: "completed" }, rows);
+  assert.equal(first.answer, "Final response");
+  assert.deepEqual(turnPresentation({ status: "completed" }, rows), first);
+  assert.equal(rows.length, 2);
+});
+
+test("partial code fences remain readable and preserve blank lines as text", () => {
+  const blocks = richBlocks(
+    "Intro\n\n```js\n\nconst x = '<script>';\n\n```\n\nDone",
+  );
+  assert.deepEqual(blocks, [
+    { type: "text", text: "Intro" },
+    { type: "code", language: "js", text: "\nconst x = '<script>';\n" },
+    { type: "text", text: "Done" },
+  ]);
+  assert.deepEqual(richBlocks("```html\n<img src=x onerror=alert(1)>"), [
+    { type: "code", language: "html", text: "<img src=x onerror=alert(1)>" },
+  ]);
+});
+
+test("response blocks separate headings and lists without requiring blank lines", () => {
+  assert.deepEqual(
+    richBlocks(
+      "Intro\n## Kết quả\n- **Đã sửa**\n- [PR](https://example.test/pr)\n\n3. Kiểm thử\n4. Triển khai\n> Chưa deploy",
+    ),
+    [
+      { type: "text", text: "Intro" },
+      { type: "heading", level: 2, text: "Kết quả" },
+      {
+        type: "list",
+        ordered: false,
+        start: 1,
+        items: ["**Đã sửa**", "[PR](https://example.test/pr)"],
+      },
+      {
+        type: "list",
+        ordered: true,
+        start: 3,
+        items: ["Kiểm thử", "Triển khai"],
+      },
+      { type: "quote", text: "Chưa deploy" },
+    ],
+  );
+});
