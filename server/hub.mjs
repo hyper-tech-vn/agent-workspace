@@ -496,20 +496,35 @@ const server = createServer(async (req, res) => {
       });
     }
     if (url.pathname === "/api/native-follow-up" && req.method === "POST") {
-      const { id, requestId, prompt } = await input(req);
+      const {
+        id,
+        requestId,
+        prompt,
+        queuedSubmissionId,
+        action = "add",
+        offset,
+      } = await input(req);
       const task = store.task(id);
       if (!owns(task, actor))
         return json(res, 404, { error: "Task not found" });
       if (
         !/^[0-9a-f-]{36}$/i.test(requestId) ||
-        typeof prompt !== "string" ||
-        !prompt.trim() ||
-        prompt.length > 100000
+        !["add", "edit", "remove", "move"].includes(action) ||
+        (["add", "edit"].includes(action) &&
+          (typeof prompt !== "string" ||
+            !prompt.trim() ||
+            prompt.length > 100000)) ||
+        (action !== "add" &&
+          (typeof queuedSubmissionId !== "string" ||
+            !queuedSubmissionId ||
+            queuedSubmissionId.length > 200)) ||
+        (action === "move" && ![-1, 1].includes(offset))
       )
         return json(res, 400, { error: "Invalid follow-up" });
       if (
         !["codex", "claude"].includes(task.provider) ||
         !task.nativeQueue ||
+        (action !== "add" && task.provider !== "codex") ||
         !["running", "waiting-approval"].includes(task.status)
       )
         return json(res, 409, {
@@ -520,7 +535,7 @@ const server = createServer(async (req, res) => {
           actor,
           task.runner,
           "native-follow-up",
-          { id, requestId, prompt },
+          { id, requestId, prompt, action, queuedSubmissionId, offset },
         );
         return json(res, 200, receipt);
       } catch (error) {
@@ -747,6 +762,15 @@ wss.on("connection", (socket, req) => {
             ["codex", "claude"].includes(task.provider)
           )
             store.patchTask(task.id, { nativeQueue: true });
+          if (
+            row.event?.type === "native-queue-items" &&
+            ["codex", "claude"].includes(task.provider) &&
+            Array.isArray(row.event.items)
+          )
+            store.patchTask(task.id, {
+              nativeQueueItems: row.event.items,
+              nativeQueueComplete: row.event.complete === true,
+            });
           if (row.event?.type === "workspace")
             store.patchTask(task.id, { workspace: row.event.workspace });
           after = Math.max(after, row.seq);

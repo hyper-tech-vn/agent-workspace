@@ -30,6 +30,85 @@ export async function codexTurn(
   const followUps = new Set();
   let sendingFollowUp = false;
   let waitForDrain;
+  let queueRevision = 0;
+  const readQueue = () =>
+    rpc.call("thread/queue/list", { threadId, limit: 16 }, 3500);
+  const editableInput = (input) =>
+    input?.length === 1 &&
+    input[0]?.type === "text" &&
+    typeof input[0].text === "string" &&
+    input[0].text.length <= 8000;
+  const refreshQueue = async (trackExisting = false) => {
+    const revision = ++queueRevision;
+    const { data, nextCursor } = await readQueue();
+    if (revision !== queueRevision || settled) return;
+    if (trackExisting)
+      for (const item of data)
+        if (item.clientUserMessageId) followUps.add(item.clientUserMessageId);
+    emit({
+      type: "native-queue-items",
+      complete: !nextCursor,
+      items: data.map(({ id, input }) => ({
+        id,
+        prompt:
+          input
+            ?.filter((item) => item.type === "text")
+            .map((item) => item.text)
+            .join("\n")
+            .slice(0, 8000) || "Attachment",
+        editable: editableInput(input),
+      })),
+    });
+  };
+  const changeQueue = async ({
+    action,
+    queuedSubmissionId,
+    prompt,
+    offset,
+  }) => {
+    const { data, nextCursor } = await readQueue();
+    const index = data.findIndex((item) => item.id === queuedSubmissionId);
+    if (index < 0)
+      throw Error("Codex has already started or removed this message");
+    const item = data[index];
+    if (action === "edit") {
+      if (!editableInput(item.input))
+        throw Error("This native message cannot be edited from Brain");
+      await rpc.call(
+        "thread/queue/update",
+        {
+          threadId,
+          queuedSubmissionId,
+          input: [{ type: "text", text: prompt }],
+        },
+        7000,
+      );
+    } else if (action === "remove") {
+      const { deleted } = await rpc.call(
+        "thread/queue/delete",
+        { threadId, queuedSubmissionId },
+        7000,
+      );
+      if (!deleted)
+        throw Error("Codex has already started or removed this message");
+      followUps.delete(item.clientUserMessageId);
+    } else {
+      const target = index + offset;
+      if (nextCursor || target < 0 || target >= data.length)
+        throw Error("This queued message cannot be moved there");
+      const queuedSubmissionIds = data.map(({ id }) => id);
+      [queuedSubmissionIds[index], queuedSubmissionIds[target]] = [
+        queuedSubmissionIds[target],
+        queuedSubmissionIds[index],
+      ];
+      await rpc.call(
+        "thread/queue/reorder",
+        { threadId, queuedSubmissionIds },
+        7000,
+      );
+    }
+    return { queuedSubmissionId };
+  };
 
   const streamed = new Set();
   let emittedText = false;
@@ -83,6 +162,8 @@ export async function codexTurn(
         });
       if (replaying) return;
       if (p.threadId && p.threadId !== threadId) return;
+      if (row.method === "thread/queue/changed" && receiveTimer && !settled)
+        void refreshQueue().catch(() => {});
       if (row.method === "turn/started") {
         clearTimeout(drainTimer);
         lastOutcome = null;
@@ -295,7 +376,7 @@ export async function codexTurn(
     });
     turnId = started.turn?.id;
     if (receiveFollowUp && !settled) {
-      void rpc.call("thread/queue/list", { threadId, limit: 1 }, 2000).then(
+      void refreshQueue(true).then(
         () => {
           if (settled || signal.aborted) return;
           emit({ type: "native-queue-ready" });
@@ -304,10 +385,14 @@ export async function codexTurn(
               return;
             const request = receiveFollowUp();
             if (!request) return;
-            const { requestId, prompt, acknowledge } = request;
+            const { requestId, prompt, acknowledge, action = "add" } = request;
             sendingFollowUp = true;
-            followUps.add(requestId);
             try {
+              if (action !== "add") {
+                acknowledge(await changeQueue(request));
+                return;
+              }
+              followUps.add(requestId);
               const { queuedSubmission } = await rpc.call(
                 "thread/queue/add",
                 {
@@ -330,11 +415,14 @@ export async function codexTurn(
               });
               acknowledge({ queuedSubmissionId: queuedSubmission.id });
             } catch (error) {
-              followUps.delete(requestId);
+              if (action === "add") followUps.delete(requestId);
               acknowledge({ error: error.message });
             } finally {
               sendingFollowUp = false;
-              if (!settled) waitForDrain();
+              if (!settled) {
+                void refreshQueue().catch(() => {});
+                waitForDrain();
+              }
             }
           }, 100);
         },

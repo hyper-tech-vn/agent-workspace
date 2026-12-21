@@ -1083,3 +1083,37 @@ main { background:radial-gradient(ellipse at 85% 0%,var(--workspace-glow),transp
   min-height: 44px;
   width: 100%;
 }
+
+.composer-queue {
+  border-bottom: 1px solid var(--border, #666);
+  max-height: 12rem;
+  overflow: auto;
+  padding: 0.35rem 0.5rem 0.5rem;
+}
+.composer-queue ol {
+  margin: 0.25rem 0 0;
+  padding-inline-start: 1.5rem;
+}
+.composer-queue summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  padding: 0.35rem 0;
+}
+.composer-queue p {
+  margin: 0.25rem 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.composer-queue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.composer-queue-actions button {
+  padding: 0.45rem 0.6rem;
+}
+.panel-dialog textarea[aria-label="Edit queued message"] {
+  display: block;
+  width: min(28rem, 80vw);
+  margin: 0.5rem 0;
+}
