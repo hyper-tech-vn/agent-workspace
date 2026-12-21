@@ -190,9 +190,10 @@ export function workspaceView({ list, diff, isGit = true }) {
       const data = await diff({ scope: chosen, path: file.path });
       if (disposed || request !== previewEpoch) return;
       const code = el("pre", { class: "workspace-code workspace-patch" });
-      for (const line of (data.text || "No text diff is available.").split(
-        "\n",
-      ))
+      const lines = (data.text || "No text diff is available.").split("\n");
+      let shortened = lines.length > 3000;
+      for (const line of lines.slice(0, 3000)) {
+        shortened ||= line.length > 8000;
         code.append(
           el(
             "span",
@@ -207,11 +208,12 @@ export function workspaceView({ list, diff, isGit = true }) {
                       ? "diff-removed"
                       : "diff-context",
             },
-            line || " ",
+            line.length > 8000 ? line.slice(0, 8000) + " …" : line || " ",
           ),
         );
+      }
       preview.replaceChildren(previewHeader(file.path), code);
-      if (data.truncated)
+      if (data.truncated || shortened)
         preview.append(
           el(
             "p",

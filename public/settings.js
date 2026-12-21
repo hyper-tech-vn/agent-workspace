@@ -47,7 +47,7 @@ export async function openSettings(api, post, runners, onSaved) {
           model = el(
             "select",
             { "aria-label": id + " model" },
-            el("option", { value: "" }, "Native default"),
+            el("option", { value: "" }, id === "codex" ? "Default (Sol)" : "Provider default"),
           );
         const models = profile?.models?.items || [];
         for (const item of models)
