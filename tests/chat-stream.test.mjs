@@ -98,3 +98,43 @@ test("response blocks separate headings and lists without requiring blank lines"
     ],
   );
 });
+
+test("response tables parse alignment, inline content and uneven rows", () => {
+  assert.deepEqual(
+    richBlocks(
+      "Intro\n| Tài nguyên | H1 | H2 |\n|---|---:|:---:|\n| **CPU** | 81% | `47%` |\n| RAM | 2.1 |\n| Disk | 21 | 26 | extra |\n\nDone",
+    ),
+    [
+      { type: "text", text: "Intro" },
+      {
+        type: "table",
+        headers: ["Tài nguyên", "H1", "H2"],
+        align: ["left", "right", "center"],
+        rows: [
+          ["**CPU**", "81%", "`47%`"],
+          ["RAM", "2.1", ""],
+          ["Disk", "21", "26"],
+        ],
+      },
+      { type: "text", text: "Done" },
+    ],
+  );
+});
+
+test("table pipes can be escaped; fences and incomplete separators remain text", () => {
+  assert.deepEqual(richBlocks("Name | Value\n---|---\nA \\| B | `x\\|y`"), [
+    {
+      type: "table",
+      headers: ["Name", "Value"],
+      align: ["left", "left"],
+      rows: [["A | B", "`x|y`"]],
+    },
+  ]);
+  assert.equal(richBlocks("| A | B |\n| --- |")[0].type, "text");
+  assert.equal(
+    richBlocks("```text\n| A | B |\n| --- | --- |\n```")[0].type,
+    "code",
+  );
+  const block = richBlocks("| A |\n| - |\n| <img src=x onerror=alert(1)> |")[0];
+  assert.equal(block.rows[0][0], "<img src=x onerror=alert(1)>");
+});

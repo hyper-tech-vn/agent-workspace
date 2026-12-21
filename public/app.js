@@ -240,7 +240,7 @@ function setSelected(id) {
   state.detail = detailCache.get(id) || null;
   render();
   void sync();
-  setSidebarOpen(false);
+  closeMobileSidebar();
 }
 function select(label, items, value) {
   const node = el("select", { "aria-label": label });
@@ -342,7 +342,7 @@ function render() {
   const workspaceBody = el("div", { class: "workspace-sheet-body" });
   const preferencesBody = el("div", { class: "workspace-sheet-body" });
   function showSheet(dialog) {
-    setSidebarOpen(false);
+    closeMobileSidebar();
     if (!dialog.open) dialog.showModal();
   }
   for (const [dialog, title, description, body] of [
@@ -405,7 +405,7 @@ function render() {
       ),
     ],
     () => {
-      setSidebarOpen(false);
+      closeMobileSidebar();
       openWorkspace(post, runner.value, { project: project.value, branch: task?.workspace?.branch, browser: state.runners.find(r=>r.id===runner.value)?.browser === true });
     },
     { class: "workspace-card", "aria-label": "Open workspace" },
@@ -626,15 +626,6 @@ function render() {
   const messageTail = el("div", { class: "transcript-extra" });
   for (const a of detail?.approvals || [])
     messageTail.append(approvalCard(a, post, sync));
-  if (detail?.checkpoint)
-    messageTail.append(
-      el(
-        "details",
-        {},
-        el("summary", {}, "Durable checkpoint"),
-        el("pre", {}, JSON.stringify(detail.checkpoint, null, 2)),
-      ),
-    );
   if (task?.status === "uncertain")
     messageTail.append(
       button("Continue from checkpoint", () => {
@@ -764,7 +755,7 @@ function render() {
   function chooseProvider() {
     if (provider.disabled) return;
     const target = state.runners.find(r => r.id === runner.value);
-    setSidebarOpen(false);
+    closeMobileSidebar();
     openProviderPicker({
       providers: target?.providers || [], current: provider.value, inventory: target?.inventory,
       onSelect: id => {
@@ -1428,6 +1419,9 @@ function syncSidebarState() {
     .querySelector("[data-sidebar-toggle]")
     ?.setAttribute("aria-expanded", String(open));
 }
+function closeMobileSidebar() {
+  if (matchMedia("(max-width:700px)").matches) setSidebarOpen(false);
+}
 function setSidebarOpen(open) {
   if (matchMedia("(max-width:700px)").matches)
     document.body.classList.toggle("nav-open", open);
@@ -1441,6 +1435,7 @@ function setSidebarOpen(open) {
 // Desktop starts expanded on every visit; collapsing lasts for this page only.
 document.addEventListener("click", (event) => {
   if (
+    matchMedia("(max-width:700px)").matches &&
     sidebarOpen() &&
     !event.target.closest(".sidebar, [data-sidebar-toggle], dialog")
   )

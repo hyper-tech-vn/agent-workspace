@@ -110,6 +110,42 @@ function inline(node, text) {
   node.replaceChildren(...parts);
 }
 
+function tableCells(line) {
+  const cells = [];
+  let cell = "";
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === "\\" && /[\\|]/.test(line[i + 1] || "")) cell += line[++i];
+    else if (line[i] === "|") {
+      cells.push(cell.trim());
+      cell = "";
+    } else cell += line[i];
+  }
+  cells.push(cell.trim());
+  if (line.trimStart().startsWith("|")) cells.shift();
+  if (/\|\s*$/.test(line) && cells.at(-1) === "") cells.pop();
+  return cells;
+}
+
+function tableHeader(header, separator) {
+  if (!header.includes("|") || !separator) return null;
+  const headers = tableCells(header),
+    rules = tableCells(separator);
+  if (
+    !headers.length ||
+    headers.length !== rules.length ||
+    !rules.every((rule) => /^:?-+:?$/.test(rule))
+  )
+    return null;
+  return {
+    type: "table",
+    headers,
+    align: rules.map((rule) =>
+      rule.endsWith(":") ? (rule.startsWith(":") ? "center" : "right") : "left",
+    ),
+    rows: [],
+  };
+}
+
 // Text-only DOM construction: model output never becomes executable HTML.
 export function richBlocks(text) {
   const blocks = [];
@@ -133,7 +169,9 @@ export function richBlocks(text) {
     blocks.push(block);
     code = null;
   };
-  for (const line of text.split("\n")) {
+  const lines = text.split("\n");
+  for (let at = 0; at < lines.length; at++) {
+    const line = lines[at];
     if (/^\s*```/.test(line)) {
       if (code) flushCode();
       else {
@@ -145,7 +183,20 @@ export function richBlocks(text) {
         };
       }
     } else if (code) code.lines.push(line);
-    else if (!line.trim()) flush();
+    else if (tableHeader(line, lines[at + 1])) {
+      flush();
+      const table = tableHeader(line, lines[++at]);
+      while (
+        at + 1 < lines.length &&
+        lines[at + 1].trim() &&
+        lines[at + 1].includes("|") &&
+        !/^\s*(?:```|#{1,6}\s|>\s)/.test(lines[at + 1])
+      ) {
+        const cells = tableCells(lines[++at]);
+        table.rows.push(table.headers.map((_, index) => cells[index] || ""));
+      }
+      blocks.push(table);
+    } else if (!line.trim()) flush();
     else if (/^#{1,6}\s+/.test(line)) {
       flush();
       const heading = line.match(/^(#{1,6})\s+(.*)$/);
@@ -192,27 +243,31 @@ function renderAnswer(node, text) {
       const fresh = document.createElement(
         block.type === "code"
           ? "section"
-          : block.type === "heading"
-            ? "h" + block.level
-            : block.type === "list"
-              ? block.ordered
-                ? "ol"
-                : "ul"
-              : block.type === "quote"
-                ? "blockquote"
-                : "p",
+          : block.type === "table"
+            ? "div"
+            : block.type === "heading"
+              ? "h" + block.level
+              : block.type === "list"
+                ? block.ordered
+                  ? "ol"
+                  : "ul"
+                : block.type === "quote"
+                  ? "blockquote"
+                  : "p",
       );
       fresh.dataset.kind = kind;
       fresh.className =
         block.type === "code"
           ? "code-block"
-          : block.type === "heading"
-            ? "answer-heading"
-            : block.type === "list"
-              ? "answer-list"
-              : block.type === "quote"
-                ? "answer-quote"
-                : "answer-paragraph";
+          : block.type === "table"
+            ? "answer-table"
+            : block.type === "heading"
+              ? "answer-heading"
+              : block.type === "list"
+                ? "answer-list"
+                : block.type === "quote"
+                  ? "answer-quote"
+                  : "answer-paragraph";
       if (child) child.replaceWith(fresh);
       else node.append(fresh);
       child = fresh;
@@ -242,6 +297,26 @@ function renderAnswer(node, text) {
     if (block.type === "code") {
       child.querySelector("header span").textContent = block.language || "Code";
       child.querySelector("code").textContent = block.text;
+    } else if (block.type === "table") {
+      child.tabIndex = 0;
+      child.setAttribute("role", "region");
+      child.setAttribute("aria-label", "Response table");
+      const table = document.createElement("table"),
+        head = document.createElement("thead"),
+        body = document.createElement("tbody");
+      for (const [index, values] of [block.headers, ...block.rows].entries()) {
+        const row = document.createElement("tr");
+        values.forEach((value, column) => {
+          const cell = document.createElement(index === 0 ? "th" : "td");
+          if (index === 0) cell.scope = "col";
+          cell.className = "align-" + block.align[column];
+          inline(cell, value);
+          row.append(cell);
+        });
+        (index === 0 ? head : body).append(row);
+      }
+      table.append(head, body);
+      child.replaceChildren(table);
     } else if (block.type === "list") {
       if (block.ordered) child.start = block.start;
       child.replaceChildren(
