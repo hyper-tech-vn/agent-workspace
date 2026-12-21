@@ -1433,14 +1433,12 @@ function setSidebarOpen(open) {
     document.body.classList.toggle("nav-open", open);
   else {
     document.body.classList.toggle("nav-collapsed", !open);
-    localStorage.setItem("workspace.sidebar.collapsed", String(!open));
   }
   syncSidebarState();
   if (open && matchMedia("(max-width:700px)").matches)
     document.querySelector(".sidebar-close")?.focus({ preventScroll: true });
 }
-if (localStorage.getItem("workspace.sidebar.collapsed") === "true")
-  document.body.classList.add("nav-collapsed");
+// Desktop starts expanded on every visit; collapsing lasts for this page only.
 document.addEventListener("click", (event) => {
   if (
     sidebarOpen() &&
