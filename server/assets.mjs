@@ -5,6 +5,7 @@ import { join } from "node:path";
 const names = [
   "index.html",
   "app.js",
+  "conversations.js",
   "style.css",
   "panels.js",
   "connections.js",
