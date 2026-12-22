@@ -1392,9 +1392,24 @@ function connect() {
     void sync();
   };
   current.onmessage = scheduleSync;
-  current.onerror = () => {
+  current.onerror = async () => {
     if (source !== current) return;
     current.close();
+    if (navigator.onLine) {
+      try {
+        const config = await api("session", {
+          signal: AbortSignal.timeout(1500),
+        });
+        if (source !== current) return;
+        if (!config.authenticated) {
+          state.authenticated = false;
+          state.loginMethod = config.loginMethod;
+          login();
+          return;
+        }
+      } catch {}
+    }
+    if (source !== current) return;
     state.connection = navigator.onLine ? "reconnecting" : "offline";
     render();
     retry = setTimeout(connect, 2000);

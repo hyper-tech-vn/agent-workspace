@@ -50,7 +50,8 @@ test("HTTP ownership isolates task history, checkpoints, approvals, files and ru
     for (const owner of ["owner-a", "owner-b"])
       store.set("session:" + hash(owner), {
         owner,
-        scope: hash(origin + ":password"),
+        auditId: randomUUID(),
+        scope: "v2:" + hash(origin + ":password"),
         expires: Date.now() + 60000,
       });
     const api = (owner, path, data) =>
