@@ -1,5 +1,5 @@
 export const permissionModes = ["read-only", "workspace-write", "full-access"];
-export const defaultPermissionMode = "full-access";
+export const defaultPermissionMode = "workspace-write";
 export const editableMode = (mode) =>
   mode === "workspace-write" || mode === "full-access";
 export const fullAccess = (task) => task.mode === "full-access";
