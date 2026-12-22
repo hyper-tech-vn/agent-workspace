@@ -720,7 +720,7 @@ function render() {
       ["workspace-write", "Edit workspace"],
       ["full-access", "Full access"],
     ],
-    oldMode ?? task?.mode ?? "full-access",
+    oldMode ?? task?.mode ?? "workspace-write",
   );
   mode.id = "mode";
   mode.dataset.chat = state.selected || "";

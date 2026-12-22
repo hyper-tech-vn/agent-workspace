@@ -78,7 +78,7 @@ test("new tasks default full access; stopped turns may change permissions withou
     const dispatched = await until(() =>
       messages.find((m) => m.type === "task" && m.task.id === task.id),
     );
-    assert.equal(dispatched.task.mode, "full-access");
+    assert.equal(dispatched.task.mode, "workspace-write");
     const next = {
       ...task,
       id: randomUUID(),
