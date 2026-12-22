@@ -42,6 +42,13 @@ export class Store {
       .get(key);
     return row ? JSON.parse(row.value) : null;
   }
+  expireLegacySessions(now = Date.now()) {
+    this.db
+      .prepare(
+        "UPDATE kv SET value=json_set(value,'$.expires',0) WHERE key LIKE 'session:%' AND json_extract(value,'$.auditId') IS NULL AND json_extract(value,'$.expires') > ?",
+      )
+      .run(now);
+  }
   pruneExpired(prefix, now = Date.now()) {
     this.db
       .prepare(

@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 import { Store } from "./store.mjs";
 import { HubExtra } from "./hub-extra.mjs";
 import { OidcLogin } from "./oidc-login.mjs";
+import { auditApiResponse, auditSession } from "./session-audit.mjs";
 
 process.umask(0o077);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -58,7 +59,10 @@ if (process.env.NODE_ENV === "production" && !ownerLogin)
 const primaryOwner = ownerLogin?.owner || "local-owner";
 const owns = (task, owner) =>
   Boolean(task && (task.owner || primaryOwner) === owner);
-const sessionScope = ownerLogin?.scope || hash(origin.origin + ":password");
+const sessionScope =
+  "v2:" + (ownerLogin?.scope || hash(origin.origin + ":password"));
+store.expireLegacySessions();
+const sessionLifetimeSeconds = 86400;
 const sessionCookie =
   origin.protocol === "https:"
     ? "__Host-workspace_session"
@@ -83,7 +87,7 @@ if (!ownerLogin && !store.get("password")) {
 }
 const runners = new Map(),
   pending = new Map(),
-  clients = new Set(),
+  clients = new Map(),
   attempts = new Map();
 const send = (ws, value) => {
   if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(value));
@@ -96,47 +100,41 @@ const json = (res, status, value) => {
   });
   res.end(JSON.stringify(value));
 };
-const session = (req, res) => {
+function session(req) {
   const token = (req.headers.cookie || "")
     .split(";")
-    .map((s) => s.trim())
-    .find((s) => s.startsWith(sessionCookie + "="))
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(sessionCookie + "="))
     ?.slice(sessionCookie.length + 1);
-  const entry = token && store.get("session:" + hash(token));
-  const valid =
-    entry &&
-    entry.expires > Date.now() &&
-    (entry.scope === sessionScope || (!ownerLogin && !entry.scope));
-  const owner = entry?.owner || primaryOwner;
-  if (!valid || (ownerLogin && !ownerLogin.owners.has(owner))) return null;
-  if (res && entry.expires - Date.now() < 30 * 86400000) {
-    store.set("session:" + hash(token), {
-      ...entry,
-      owner,
-      expires: Date.now() + 365 * 86400000,
-    });
-    res.setHeader(
-      "Set-Cookie",
-      `${sessionCookie}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000${origin.protocol === "https:" ? "; Secure" : ""}`,
-    );
-  }
-  req.sessionKey = "session:" + hash(token);
-  return owner;
-};
+  if (!token) return null;
+  const key = "session:" + hash(token);
+  const entry = store.get(key);
+  if (
+    typeof entry?.auditId !== "string" ||
+    entry.expires <= Date.now() ||
+    entry.scope !== sessionScope ||
+    (ownerLogin && !ownerLogin.owners.has(entry.owner))
+  )
+    return null;
+  return { ...entry, key };
+}
 function issueSession(res, owner = primaryOwner) {
   const token = randomBytes(32).toString("base64url");
+  const auditId = randomUUID();
   store.set("session:" + hash(token), {
-    expires: Date.now() + 365 * 86400000,
+    expires: Date.now() + sessionLifetimeSeconds * 1000,
     scope: sessionScope,
     owner,
+    auditId,
   });
   res.setHeader(
     "Set-Cookie",
-    `${sessionCookie}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000${origin.protocol === "https:" ? "; Secure" : ""}`,
+    `${sessionCookie}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${sessionLifetimeSeconds}${origin.protocol === "https:" ? "; Secure" : ""}`,
   );
+  auditSession("login", auditId);
 }
 function notify() {
-  for (const res of clients)
+  for (const res of clients.keys())
     if (res.writableLength > 1024 * 1024) res.destroy();
     else res.write("data: update\n\n");
 }
@@ -181,7 +179,10 @@ const server = createServer(async (req, res) => {
       (req.headers.origin && req.headers.origin !== origin.origin)
     )
       return json(res, 403, { error: "Origin denied" });
-    const actor = session(req, res);
+    const currentSession = session(req);
+    const actor = currentSession?.owner ?? null;
+    if (currentSession && url.pathname.startsWith("/api/"))
+      auditApiResponse(req, res, url.pathname, currentSession.auditId);
     if (
       url.pathname.startsWith("/runner/") &&
       (await extra.handle(req, res, url, null))
@@ -189,7 +190,7 @@ const server = createServer(async (req, res) => {
       return;
     if (url.pathname === "/api/session" && req.method === "GET")
       return json(res, 200, {
-        authenticated: Boolean(session(req)),
+        authenticated: Boolean(actor),
         loginMethod: ownerLogin ? "oidc" : "password",
         name: appName,
         archiveUrl,
@@ -280,7 +281,10 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { policy: savedPolicy(store, actor, id) });
     }
     if (url.pathname === "/api/logout" && req.method === "POST") {
-      store.set(req.sessionKey, null);
+      store.take(currentSession.key);
+      auditSession("logout", currentSession.auditId);
+      for (const [stream, key] of clients)
+        if (key === currentSession.key) stream.end();
       res.setHeader(
         "Set-Cookie",
         `${sessionCookie}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${origin.protocol === "https:" ? "; Secure" : ""}`,
@@ -556,10 +560,15 @@ const server = createServer(async (req, res) => {
         "X-Accel-Buffering": "no",
       });
       res.write("data: update\n\n");
-      clients.add(res);
+      clients.set(res, currentSession.key);
+      const expiry = setTimeout(
+        () => res.end(),
+        Math.max(0, currentSession.expires - Date.now()),
+      );
       const timer = setInterval(() => res.write(": ping\n\n"), 15000);
-      req.on("close", () => {
+      res.once("close", () => {
         clients.delete(res);
+        clearTimeout(expiry);
         clearInterval(timer);
       });
       return;
@@ -833,7 +842,7 @@ for (const signal of ["SIGINT", "SIGTERM"])
   process.on(signal, () => {
     clearInterval(recovery);
     for (const client of wss.clients) client.close();
-    for (const res of clients) res.end();
+    for (const res of clients.keys()) res.end();
     server.close(() => {
       store.close();
       process.exit(0);
