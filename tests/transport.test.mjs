@@ -136,10 +136,16 @@ console.log(JSON.stringify({type:'turn.completed',usage:{}}));
       );
     });
     const legacy = { ...blocked, id: randomUUID(), previous: blocked.id };
+    const rejectedRetry = { ...legacy, id: randomUUID(), previous: legacy.id };
     const hubStore = new Store(join(root, "hub", "hub.sqlite"));
     try {
       hubStore.add({ ...legacy, owner: "local-owner" }, "failed");
       hubStore.event(legacy.id, { type: "error", text: "Runner job quota reached" });
+      hubStore.add({ ...rejectedRetry, owner: "local-owner" }, "failed");
+      hubStore.event(rejectedRetry.id, {
+        type: "error",
+        text: "Prior run must stop; uncertain work requires explicit checkpoint recovery",
+      });
     } finally {
       hubStore.close();
     }
@@ -170,7 +176,7 @@ console.log(JSON.stringify({type:'turn.completed',usage:{}}));
       (await api("tasks", { ...task, prompt: "changed" })).status,
       409,
     );
-    const retry = { ...legacy, id: randomUUID(), previous: legacy.id };
+    const retry = { ...legacy, id: randomUUID(), previous: rejectedRetry.id };
     assert.equal((await api("tasks", retry)).status, 202);
     await until(async () => {
       const detail = await (await api("task?id=" + retry.id)).json();
