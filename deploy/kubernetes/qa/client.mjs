@@ -11,19 +11,20 @@ const port = Number(preview.port);
 if (preview.origin !== previewOrigin(QA_PREVIEW_HOST, port))
   throw Error("QA preview must bind to the assigned worker address");
 const plan = JSON.parse(await readFile(planPath, "utf8"));
+const deadline = Date.now() + 90000;
 let response;
-for (let attempt = 0; attempt < 3; attempt++) {
+while (Date.now() < deadline) {
   response = await fetch("http://" + QA_SERVICE + "/screenshot", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...plan, port }), redirect: "error",
-    signal: AbortSignal.timeout(50000),
+    signal: AbortSignal.timeout(Math.min(50000, Math.max(1, deadline - Date.now()))),
   });
   if (response.status !== 429) break;
   await response.body?.cancel();
   await new Promise((resolve) => setTimeout(resolve, 2000));
 }
-if (!response.ok || response.headers.get("content-type") !== "image/png")
-  throw Error("QA capture failed with HTTP " + response.status);
+if (!response?.ok || response.headers.get("content-type") !== "image/png")
+  throw Error("QA capture failed with HTTP " + (response?.status ?? "timeout"));
 const chunks = [];
 let size = 0;
 for await (const chunk of response.body) {
