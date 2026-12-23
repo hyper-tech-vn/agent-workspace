@@ -2,7 +2,7 @@ name: Kubernetes runner image
 
 on:
   pull_request:
-    paths: ['server/**', 'package*.json', 'deploy/kubernetes/runner/**', '.github/workflows/runner-image.yml']
+    paths: ['server/**', 'package*.json', 'deploy/kubernetes/runner/**', 'deploy/kubernetes/qa/client.mjs', 'deploy/kubernetes/qa/contract.mjs', '.github/workflows/runner-image.yml']
   push:
     branches: [main]
 
