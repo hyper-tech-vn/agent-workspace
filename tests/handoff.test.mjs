@@ -93,6 +93,13 @@ test("one task crosses providers and returns to its own native session with only
     );
     assert.equal(resumed.context.goal, first.prompt);
     assert.equal(resumed.context.conversationId, "one");
+    const afterMigration = await prepareTurn(store, fourth, root, {
+      nativeProfile: "kubernetes-owner",
+    });
+    assert.equal(afterMigration.nativeId, null);
+    assert.equal(afterMigration.context.conversationId, "one");
+    assert.match(afterMigration.prompt, /Implemented part A/);
+    assert.match(afterMigration.prompt, /Reviewed, ready for deployment gate/);
     assert.throws(
       () => store.add({ ...fourth, id: "racing-client" }),
       /changed in another client/,

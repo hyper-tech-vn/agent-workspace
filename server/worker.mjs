@@ -76,6 +76,7 @@ try {
   const projects = new Projects(config, store),
     workspace = await projects.workspace(task);
   store.patchTask(id, {
+    ...(config.nativeProfile ? { nativeProfile: config.nativeProfile } : {}),
     workspace: {
       project: workspace.project,
       root: workspace.root,
