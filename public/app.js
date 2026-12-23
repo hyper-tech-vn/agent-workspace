@@ -988,7 +988,7 @@ function render() {
             }
           };
           if (task.provider === "codex") {
-            if (item.editable)
+            if (item.editable && task.nativeQueueSteer)
               actions.append(button("Steer", () => sendAction("steer"), {
                 title: "Send this message to the active Codex turn",
               }));

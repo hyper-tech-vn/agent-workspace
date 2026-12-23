@@ -439,7 +439,7 @@ export async function codexTurn(
       void refreshQueue(true).then(
         () => {
           if (settled || signal.aborted) return;
-          emit({ type: "native-queue-ready" });
+          emit({ type: "native-queue-ready", steer: true });
           receiveTimer = setInterval(async () => {
             if (settled || signal.aborted || sendingFollowUp || lastOutcome)
               return;

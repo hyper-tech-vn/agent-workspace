@@ -559,6 +559,7 @@ const server = createServer(async (req, res) => {
       if (
         !["codex", "claude"].includes(task.provider) ||
         !task.nativeQueue ||
+        (action === "steer" && task.nativeQueueSteer !== true) ||
         (action !== "add" && task.provider !== "codex") ||
         !["running", "waiting-approval"].includes(task.status)
       )
@@ -801,7 +802,10 @@ wss.on("connection", (socket, req) => {
             row.event?.type === "native-queue-ready" &&
             ["codex", "claude"].includes(task.provider)
           )
-            store.patchTask(task.id, { nativeQueue: true });
+            store.patchTask(task.id, {
+              nativeQueue: true,
+              nativeQueueSteer: task.provider === "codex" && row.event.steer === true,
+            });
           if (
             row.event?.type === "native-queue-items" &&
             ["codex", "claude"].includes(task.provider) &&
