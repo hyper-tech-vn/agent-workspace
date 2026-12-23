@@ -243,8 +243,9 @@ test("native Codex queues a follow-up on the active thread and streams its turn 
         .filter((event) => event.type === "delta")
         .map((event) => event.text)
         .join(""),
-      "First message\n\nFOLLOW_UP_RAN",
+      "First messageFOLLOW_UP_RAN",
     );
+    assert(events.some((event) => event.type === "queued-user-message" && event.text === "follow up"));
     assert.equal(
       events.some((event) => event.type === "message"),
       false,
@@ -292,6 +293,7 @@ test("Codex steers queued text once and restores it after an explicit native rej
       assert.equal(result.status, "completed");
       assert.deepEqual(acknowledgement, { queuedSubmissionId: steered ? "steer-item" : "restored", steered });
       assert(events.some((e) => e.text === "Steer requested: Redirect this turn"));
+      assert.equal(events.some((e) => e.type === "queued-user-message"), steered || events.some((e) => e.text === "Codex started the queued follow-up"));
     }
   } finally {
     process.env.PATH = oldPath;

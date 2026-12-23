@@ -27,12 +27,14 @@ export async function codexTurn(
     receiveTimer,
     drainTimer,
     lastOutcome;
-  const followUps = new Set();
+  const followUps = new Map();
   let sendingFollowUp = false;
   let waitForDrain;
   let queueRevision = 0;
   const readQueue = () =>
     rpc.call("thread/queue/list", { threadId, limit: 16 }, 3500);
+  const textInput = (input) =>
+    input?.filter((item) => item.type === "text").map((item) => item.text).join("\n") || "";
   const editableInput = (input) =>
     input?.length === 1 &&
     input[0]?.type === "text" &&
@@ -44,7 +46,7 @@ export async function codexTurn(
     if (revision !== queueRevision || settled) return;
     if (trackExisting)
       for (const item of data)
-        if (item.clientUserMessageId) followUps.add(item.clientUserMessageId);
+        if (item.clientUserMessageId) followUps.set(item.clientUserMessageId, textInput(item.input));
     emit({
       type: "native-queue-items",
       complete: !nextCursor,
@@ -84,6 +86,7 @@ export async function codexTurn(
         },
         7000,
       );
+      if (item.clientUserMessageId) followUps.set(item.clientUserMessageId, prompt);
     } else if (action === "steer") {
       const expectedTurnId = turnId;
       if (!expectedTurnId || lastOutcome || settled || signal.aborted ||
@@ -119,7 +122,7 @@ export async function codexTurn(
         if (settled || signal.aborted)
           throw Error("Codex rejected steer. The message is saved in chat activity.");
         const clientUserMessageId = item.clientUserMessageId || requestId;
-        followUps.add(clientUserMessageId);
+        followUps.set(clientUserMessageId, text);
         let restoredId;
         try {
           const { queuedSubmission } = await rpc.call("thread/queue/add", {
@@ -140,6 +143,8 @@ export async function codexTurn(
       }
       if (receipt?.turnId !== expectedTurnId)
         throw Error("Codex did not confirm steer. Check chat activity before resending.");
+      emit({ type: "queued-user-message", id: requestId, text });
+      emittedText = false;
       emit({ type: "activity", text: "Sent queued message to the active Codex turn" });
       return { queuedSubmissionId, steered: true };
     } else if (action === "remove") {
@@ -231,8 +236,14 @@ export async function codexTurn(
       if (
         ["item/started", "item/completed"].includes(row.method) &&
         p.item?.type === "userMessage" &&
-        followUps.delete(p.item.clientId)
+        followUps.has(p.item.clientId)
       ) {
+        const text = textInput(p.item.content) || followUps.get(p.item.clientId);
+        followUps.delete(p.item.clientId);
+        if (text) {
+          emit({ type: "queued-user-message", id: p.item.clientId, text });
+          emittedText = false;
+        }
         emit({ type: "activity", text: "Codex started the queued follow-up" });
       }
       if (row.method === "item/agentMessage/delta" && p.delta) {
@@ -452,7 +463,7 @@ export async function codexTurn(
                 acknowledge(await changeQueue(request));
                 return;
               }
-              followUps.add(requestId);
+              followUps.set(requestId, prompt);
               const { queuedSubmission } = await rpc.call(
                 "thread/queue/add",
                 {
