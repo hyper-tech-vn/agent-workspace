@@ -14,6 +14,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { Projects, git } from "../server/projects.mjs";
 import { Store } from "../server/store.mjs";
+import { upstreamRevision, workspaceRevision } from "../server/task-context.mjs";
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "brain-project-")),
     source = join(root, "source"),
@@ -72,6 +73,31 @@ test("imports existing feature without modifying it and exposes a main worktree 
       list[0].worktrees.find((w) => w.branch === "existing-feature").protected,
       true,
     );
+  } finally {
+    await f.cleanup();
+  }
+});
+test("continuations compare upstream without changing edits and new features use published base", async () => {
+  const f = await fixture();
+  try {
+    const original = await f.projects.workspace({ id: randomUUID(), project: "demo" });
+    const start = await git(original.cwd, ["rev-parse", "HEAD"]);
+    const publish = join(f.root, "publish");
+    execFileSync("git", ["clone", join(f.root, "origin.git"), publish], { stdio: "ignore" });
+    await writeFile(join(publish, "README.md"), "released source\n");
+    await git(publish, ["add", "README.md"]);
+    await git(publish, ["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-m", "release"]);
+    await git(publish, ["push", "origin", "main"]);
+    const published = await git(publish, ["rev-parse", "HEAD"]);
+    await writeFile(join(original.cwd, "README.md"), "work in progress\n");
+    const before = workspaceRevision(original.cwd);
+    assert.notEqual(before.fingerprint, null);
+    assert.equal((await upstreamRevision(original.cwd, {})).head, published);
+    assert.deepEqual(workspaceRevision(original.cwd), before);
+    const next = await f.projects.workspace({ id: randomUUID(), project: "demo" });
+    assert.equal(await git(next.cwd, ["rev-parse", "HEAD"]), published);
+    assert.equal((await upstreamRevision(original.cwd, {})).behind, 1);
+    assert.equal(await git(original.cwd, ["rev-parse", "HEAD"]), start);
   } finally {
     await f.cleanup();
   }

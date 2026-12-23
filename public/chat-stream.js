@@ -3,6 +3,25 @@ const views = new WeakMap();
 const setText = (node, text) => {
   if (node.textContent !== text) node.textContent = text;
 };
+export function deploymentPresentation(task) {
+  const receipt = task.deployment;
+  if (!receipt && !task.deploy) return null;
+  const labels = {
+    "pipeline-running": "Pipeline running",
+    "pipeline-waiting": "Pipeline waiting",
+    "pipeline-finished": "Pipeline ended",
+    "pipeline-succeeded": "Pipeline passed · rollout unverified",
+    "rollout-healthy": "Rollout healthy",
+    "waiting-approval": "Waiting for release approval",
+    "waiting-admission": "Waiting for release capacity",
+  };
+  return {
+    label: receipt
+      ? (Object.hasOwn(labels, receipt.status) ? labels[receipt.status] : receipt.status)
+      : active.has(task.status) ? "Requested" : "Unverified · no release receipt",
+    receipt,
+  };
+}
 export function turnPresentation(task, events = []) {
   let answer = "",
     lastText = -1,
@@ -82,7 +101,7 @@ export function turnPresentation(task, events = []) {
                 ? "Working"
                 : "Thinking"
           : task.status === "completed"
-            ? "Completed"
+            ? "Reply complete"
             : task.status === "cancelled"
               ? "Stopped"
               : task.status === "uncertain"
@@ -115,7 +134,7 @@ export function expandQueuedMessages(entry) {
     segments.push({
       ...current,
       segmentEnded: true,
-      task: { ...current.task, status: "completed", deployment: undefined },
+      task: { ...current.task, status: "completed", deploy: false, deployment: undefined },
     });
     current = {
       key: task.id + ":queue:" + event.id,
@@ -748,23 +767,28 @@ export function updateTranscript(
       turn.artifacts.replaceChildren(...model.artifacts.map(fileCard));
       turn.artifactsKey = artifactsKey;
     }
-    const deploymentKey = JSON.stringify(item.deployment);
+    const release = deploymentPresentation(item);
+    const deploymentKey = JSON.stringify(release);
     if (turn.deploymentKey !== deploymentKey) {
       turn.deployment.replaceChildren(
-        ...(item.deployment
+        ...(release
           ? [
-              el("summary", {}, "Deploy · " + item.deployment.status),
-              el(
+              el("summary", {}, "Deployment · " + release.label),
+              ...(release.receipt?.kind === "github-pipeline" &&
+                /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+$/.test(release.receipt.url)
+                ? [el("a", { href: release.receipt.url, target: "_blank", rel: "noopener noreferrer" }, "Open pipeline")]
+                : []),
+              ...(release.receipt ? [el(
                 "pre",
                 { class: "file-preview" },
-                JSON.stringify(item.deployment, null, 2),
-              ),
+                JSON.stringify(release.receipt, null, 2),
+              )] : []),
             ]
           : []),
       );
       turn.deploymentKey = deploymentKey;
     }
-    turn.deployment.hidden = !item.deployment;
+    turn.deployment.hidden = !release;
     turn.status.hidden = Boolean(entry.segmentEnded);
     turn.hint.hidden = Boolean(entry.segmentEnded);
     turn.status.dataset.phase = item.status;

@@ -18,6 +18,7 @@ import { Store } from "./store.mjs";
 import { providers } from "./providers.mjs";
 import { ProfileSync, closeProfileReaders } from "./provider-profile.mjs";
 import { sharedSkills } from "./shared-skills.mjs";
+import { deploymentRequested } from "./deployment-intent.mjs";
 import { acquireRunnerLock } from "./runner-lock.mjs";
 import { runnerAction } from "./runner-api.mjs";
 import { Projects } from "./projects.mjs";
@@ -358,8 +359,8 @@ async function execute(task, rejectedTurns) {
     }
   }
   if (
-    task.deploy &&
-    !config.projects?.find((p) => p.id === task.project)?.deploy
+    deploymentRequested(task) &&
+    (!editableMode(task.mode) || !config.projects?.find((p) => p.id === task.project)?.deploy)
   ) {
     send({
       type: "rejected",

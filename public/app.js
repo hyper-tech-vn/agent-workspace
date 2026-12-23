@@ -717,7 +717,7 @@ function render() {
   const fixedDeployIntent =
     task && ["queued", "running", "waiting-approval"].includes(task.status);
   deploy.checked = fixedDeployIntent
-    ? task.deploy === true
+    ? (task.autoDeploy ?? task.deploy) === true
     : (oldDeploy ?? task?.deploy ?? pendingForView()?.deploy ?? false);
   const mode = select(
     "Permissions",
@@ -1232,7 +1232,7 @@ function render() {
               runner: task.runner,
               provider: task.provider,
               mode: selectedMode,
-              deploy: task.deploy === true && selectedMode !== "read-only",
+              deploy: (task.autoDeploy ?? task.deploy) === true && selectedMode !== "read-only",
               recover: true,
               prompt: "Continue the original request from the checkpoint. Check existing results and pending actions before proceeding. Do not repeat any external write whose outcome is uncertain.",
             });

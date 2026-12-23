@@ -4,10 +4,12 @@ import { attachmentReference } from "./files.mjs";
 import { readFile, readdir, realpath } from "node:fs/promises";
 import { relative, resolve, join, isAbsolute } from "node:path";
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawnSync, execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { parse } from "yaml";
 
 const hash = (text) => createHash("sha256").update(text).digest("hex");
+const exec = promisify(execFile);
 async function projectFile(cwd, path, max = 32000) {
   cwd = await realpath(cwd);
   const target = await realpath(resolve(cwd, path));
@@ -80,25 +82,46 @@ export function finalText(rows) {
   }
   return completed.concat(text || []).join("\n\n");
 }
-function git(cwd, args) {
+function git(cwd, args, raw = false) {
   const p = spawnSync("git", ["--no-optional-locks", "-C", cwd, ...args], {
     encoding: "utf8",
     timeout: 3000,
     maxBuffer: 128 * 1024,
     env: { ...process.env, GIT_PAGER: "cat", GIT_TERMINAL_PROMPT: "0" },
   });
-  return p.status === 0 ? p.stdout.trim() : null;
+  return p.status === 0 ? (raw ? p.stdout : p.stdout.trim()) : null;
 }
 export function workspaceRevision(cwd) {
+  const head = git(cwd, ["rev-parse", "HEAD"]);
+  const status = git(cwd, ["status", "--porcelain=v1", "--untracked-files=normal"]);
+  const diff = head && status !== null && !status.split("\n").some((line) => line.startsWith("??"))
+    ? git(cwd, ["diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD"], true)
+    : null;
   return {
-    head: git(cwd, ["rev-parse", "HEAD"]),
+    head,
     branch: git(cwd, ["branch", "--show-current"]),
-    changes:
-      git(cwd, ["status", "--porcelain=v1", "--untracked-files=normal"])?.slice(
-        0,
-        8000,
-      ) || null,
+    changes: status?.slice(0, 8000) || null,
+    fingerprint: diff === null ? null : hash(head + "\n" + diff),
   };
+}
+export async function upstreamRevision(cwd, project) {
+  if (!project || project.kind === "folder") return null;
+  const branch = project.baseBranch || "main";
+  const ref = "refs/heads/" + branch;
+  try {
+    const { stdout } = await exec(
+      "git", ["--no-optional-locks", "-C", cwd, "ls-remote", "--exit-code", "origin", ref],
+      { timeout: 8000, maxBuffer: 16384,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat" } },
+    );
+    const [head, advertisedRef] = stdout.trim().split("\t");
+    if (advertisedRef !== ref || !/^[a-f0-9]{40}$/.test(head)) return { branch, status: "unavailable" };
+    const counts = git(cwd, ["rev-list", "--left-right", "--count", head + "...HEAD"]);
+    const [behind, ahead] = counts ? counts.split(/\s+/).map(Number) : [null, null];
+    return { branch, head, status: "observed", behind, ahead };
+  } catch {
+    return { branch, status: "unavailable" };
+  }
 }
 export async function prepareTurn(store, task, cwd, config = {}) {
   const chain = task.previous ? store.history(task.previous) : [];
@@ -118,9 +141,22 @@ export async function prepareTurn(store, task, cwd, config = {}) {
   const nativeId = nativeIndex < 0 ? null : chain[nativeIndex].nativeId;
   const transferred = task.recover ? chain : chain.slice(nativeIndex + 1);
   const catalog = await contextCatalog(cwd);
+  if (process.env.CODEX_HOME) {
+    for (const name of ["AGENTS.override.md", "AGENTS.md"]) {
+      try {
+        const global = await projectFile(process.env.CODEX_HOME, name);
+        catalog.instructions.unshift({
+          path: resolve(process.env.CODEX_HOME, global.path), hash: global.hash,
+        });
+        break;
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+    }
+  }
   const shared = await sharedSkills(cwd, config.sharedSkillRoots);
-  const paths = new Set(catalog.skills.map((s) => resolve(cwd, s.path)));
-  catalog.skills.push(...shared.items.filter((s) => !paths.has(s.path)));
+  const names = new Set(catalog.skills.map((s) => s.name));
+  catalog.skills.push(...shared.items.filter((s) => !names.has(s.name)));
   const conversationId = chain[0]?.id || task.id;
   const saved = store.get("checkpoint:" + conversationId),
     goal = chain[0]?.prompt || task.prompt;
@@ -143,6 +179,7 @@ export async function prepareTurn(store, task, cwd, config = {}) {
     goal: goal.slice(0, 8000),
     goalTruncated: goal.length > 8000,
     revision: workspaceRevision(cwd),
+    upstream: await upstreamRevision(cwd, config.projects?.find((p) => p.id === task.project)),
     instructions: catalog.instructions,
     skills: catalog.skills.map((s) => ({
       ...s,
@@ -223,5 +260,16 @@ export async function prepareTurn(store, task, cwd, config = {}) {
   const recovery = task.recover
     ? "This is an explicit continuation of an interrupted run. Reconcile the durable checkpoint, native receipts and current Git/files before acting. Do not repeat unverified external writes or assume an interrupted tool succeeded.\n\n"
     : "";
-  return { nativeId, prompt: recovery + prefix + task.prompt, context };
+  const versionCheck = context.upstream
+    ? "Compare the worktree with the observed upstream before editing or continuing. Preserve uncommitted work. Reconcile a stale base before publishing. For an incident or release, separately verify what source and configuration serve the requested environment through the project's release workflow.\n" +
+      JSON.stringify({ revision: context.revision, upstream: context.upstream }) + "\n\n"
+    : "";
+  const evidenceGuidance = saved
+    ? "Inspect previous test receipts with task_context before rerunning work. Reuse successful checks only when their exact source fingerprint, scope, and environment still match. " +
+      (context.revision.fingerprint && saved.testRevision?.fingerprint === context.revision.fingerprint
+        ? "The saved test checkpoint matches the current source fingerprint. Verify its successful tool receipts and reuse the checks that apply. "
+        : "No matching test checkpoint fingerprint is available. Reconcile exact CI/tool receipts before accepting prior results. ") +
+      "If a runner disconnects, identify the recorded resource or execution failure before repeating the same heavy command.\n\n"
+    : "";
+  return { nativeId, prompt: versionCheck + evidenceGuidance + recovery + prefix + task.prompt, context };
 }

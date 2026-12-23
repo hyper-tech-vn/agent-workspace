@@ -43,8 +43,12 @@ Deploy when finished is OFF for new conversations. It is available for editable
 repositories with a configured trusted delivery profile. ON adds the repository's
 normal test, feature push, PR/release, rollout monitoring and production acceptance
 workflow. It does not replace or approve enforced reviewer/environment gates, and
-a completed agent turn is not proof of a deployment. Keep the exact source/image
-receipts and current/previous rollback state in the deployment platform.
+a completed agent turn is not proof of a deployment. An explicit Deploy command
+in chat follows the normal repository release workflow regardless of the auto
+setting. A project without a start adapter can link deployment status to an
+exact GitHub run and source. A green run remains distinct from verified rollout
+and authenticated application acceptance. Keep exact release and rollback
+receipts in the deployment platform.
 
 An owner runner is a trusted coding environment. Separate hub state, Unix users,
 credentials and resource pools before allowing unrelated owners; a client-supplied

@@ -16,6 +16,8 @@ import { repositoryCatalog, repositoryContext } from "./repository-context.mjs";
 import { ApprovalQueue } from "./approvals.mjs";
 import { artifactBytes, inputFile, attachmentReference } from "./files.mjs";
 import { finalText, workspaceRevision } from "./task-context.mjs";
+import { deploymentRequested } from "./deployment-intent.mjs";
+import { githubReleaseStatus } from "./github-release-status.mjs";
 const [state, id, configFile] = process.argv.slice(2);
 if (!state || !/^[0-9a-f-]{36}$/.test(id) || !configFile)
   throw Error("Task-scoped tool context required");
@@ -88,13 +90,14 @@ const tools = [
   ),
   definition(
     "deploy_start",
-    "Start an exact published-main release using this repository trusted adapter. Requires Deploy when finished ON; normal CI, PR and release gates still apply.",
+    "Start an exact published-main release using this repository's trusted adapter after an explicit deployment request or with automatic deployment enabled. Normal CI, PR and release gates still apply.",
     { source: { type: "string", pattern: "^[a-f0-9]{40}$" } },
     ["source"],
   ),
   definition(
     "deploy_status",
-    "Read this conversation deployment receipt. Rollout healthy still requires authenticated production browser acceptance.",
+    "Read this conversation deployment receipt. For a GitHub project without a deploy adapter, give the exact run ID and source SHA to associate independently checked pipeline status with this conversation. Pipeline success does not establish rollout or browser acceptance.",
+    { run: { type: "string", pattern: "^\\d{1,18}$" }, source: { type: "string", pattern: "^[a-f0-9]{40}$" } },
   ),
   definition(
     "task_context",
@@ -234,16 +237,26 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case "deploy_start":
       case "deploy_status": {
         const profile = task.project ? projects.project(task.project) : null;
+        const start = request.params.name === "deploy_start";
+        const prior = store.get("deployment:" + task.conversationId);
+        if (start && (!deploymentRequested(task) || !editableMode(task.mode)))
+          throw Error("The current turn does not authorize deployment");
+        if (!start && !profile?.deployCommand?.length) {
+          if (!a.run && !a.source && !prior?.run) {
+            result = { status: "unverified" };
+            break;
+          }
+          const observed = await githubReleaseStatus(profile, a.run ?? prior?.run, a.source ?? prior?.source, id);
+          result = store.deployment(task.conversationId, { ...observed, updated: Date.now() });
+          emit({ type: "deploy-receipt", deployment: result });
+          break;
+        }
         if (!profile?.deployCommand?.length)
           throw Error(
             "No trusted deployment adapter is configured; follow this project existing release workflow",
           );
-        const start = request.params.name === "deploy_start";
-        if (start && (!task.deploy || !editableMode(task.mode)))
-          throw Error("Deployment intent is OFF for this turn");
         if (start && !/^[a-f0-9]{40}$/.test(a.source))
           throw Error("Exact published source SHA required");
-        const prior = store.get("deployment:" + task.conversationId);
         const deploymentTask = start ? id : prior?.taskId || id;
         const { stdout } = await exec(
           profile.deployCommand[0],
@@ -331,11 +344,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       case "checkpoint_save": {
         if (JSON.stringify(a).length > 20000)
           throw Error("Checkpoint too large");
+        const revision = workspaceRevision(workspace.cwd);
         result = {
           ...a,
           version: 1,
           taskId: id,
-          revision: workspaceRevision(workspace.cwd),
+          revision,
+          testRevision: Array.isArray(a.tests) && a.tests.length ? revision : null,
           updated: Date.now(),
           testClaims: "agent-reported; verify native test receipts",
         };
