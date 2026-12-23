@@ -5,6 +5,8 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { createServer } from "node:net";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { Store } from "../server/store.mjs";
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(fn) {
   const end = Date.now() + 15000;
@@ -125,6 +127,22 @@ console.log(JSON.stringify({type:'turn.completed',usage:{}}));
       const d = await (await api("task?id=" + task.id)).json();
       return d.task?.status === "running";
     });
+    const blocked = { ...task, id: randomUUID(), mode: "full-access" };
+    assert.equal((await api("tasks", blocked)).status, 202);
+    await until(async () => {
+      const detail = await (await api("task?id=" + blocked.id)).json();
+      return detail.task?.status === "failed" && detail.events.some(
+        ({event}) => event.text?.includes("shared workspace is busy"),
+      );
+    });
+    const legacy = { ...blocked, id: randomUUID(), previous: blocked.id };
+    const hubStore = new Store(join(root, "hub", "hub.sqlite"));
+    try {
+      hubStore.add({ ...legacy, owner: "local-owner" }, "failed");
+      hubStore.event(legacy.id, { type: "error", text: "Runner job quota reached" });
+    } finally {
+      hubStore.close();
+    }
     runner.kill("SIGTERM");
     await new Promise(r=>runner.once("exit",r));
     runner=start("server/runner.mjs",["--protocol","print","--hub",origin,"--workspace",root,"--state",join(root,"runner")]);
@@ -152,6 +170,13 @@ console.log(JSON.stringify({type:'turn.completed',usage:{}}));
       (await api("tasks", { ...task, prompt: "changed" })).status,
       409,
     );
+    const retry = { ...legacy, id: randomUUID(), previous: legacy.id };
+    assert.equal((await api("tasks", retry)).status, 202);
+    await until(async () => {
+      const detail = await (await api("task?id=" + retry.id)).json();
+      return detail.task?.status === "completed";
+    });
+    assert.equal((await readFile(join(root, "calls"), "utf8")).trim(), "1\n1");
     assert.equal(
       (await api("runner/revoke", { id: connected.id })).status,
       200,

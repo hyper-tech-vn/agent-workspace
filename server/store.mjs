@@ -155,7 +155,7 @@ export class Store {
     }
     return id;
   }
-  add(task) {
+  add(task, initialStatus = "queued") {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       if (this.task(task.id)) {
@@ -173,7 +173,7 @@ export class Store {
       const value = { ...task, conversationId: root };
       this.db
         .prepare("INSERT INTO tasks VALUES(?,?,?,NULL,?)")
-        .run(task.id, JSON.stringify(value), "queued", Date.now());
+        .run(task.id, JSON.stringify(value), initialStatus, Date.now());
       this.db
         .prepare(
           "INSERT INTO heads VALUES(?,?) ON CONFLICT(root) DO UPDATE SET head=excluded.head",

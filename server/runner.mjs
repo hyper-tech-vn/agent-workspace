@@ -288,7 +288,7 @@ async function launch(id) {
   );
   child.unref();
 }
-async function execute(task) {
+async function execute(task, rejectedTurns) {
   try {
     await refreshBindings();
   } catch {
@@ -320,16 +320,13 @@ async function execute(task) {
     pump();
     return;
   }
-  const active = store.activeTasks();
-  if (
-    (!task.project &&
-      active.some(
-        (t) => !t.project && (editableMode(t.mode) || editableMode(task.mode)),
-      )) ||
-    active.length >= (config.maxJobs || 2)
-  ) {
-    send({ type: "rejected", id: task.id, reason: "Runner job quota reached" });
-    return;
+  for (const rejected of rejectedTurns || []) {
+    if (store.task(rejected.id)) continue;
+    try {
+      store.add(rejected, "failed");
+    } catch {
+      break;
+    }
   }
   if (task.previous) {
     const previous = store.task(task.previous);
@@ -363,8 +360,22 @@ async function execute(task) {
     return;
   }
   try {
-    if (!store.add(task)) return;
-    await launch(task.id);
+    const active = store.activeTasks();
+    const legacyConflict = !task.project && active.some(
+      (other) => !other.project && (editableMode(other.mode) || editableMode(task.mode)),
+    );
+    const maxJobs = config.maxJobs || 2;
+    const reason = active.length >= maxJobs
+      ? `Runner is at capacity (${active.length}/${maxJobs} active tasks). Finish or stop an active task, then send again.`
+      : legacyConflict
+        ? "The shared workspace is busy. Finish or stop its active task, then send again."
+        : null;
+    if (!store.add(task, reason ? "failed" : "queued")) return;
+    if (reason) {
+      store.event(task.id, { type: "error", text: reason });
+    } else {
+      await launch(task.id);
+    }
   } catch (e) {
     store.status(task.id, "uncertain");
     store.event(task.id, { type: "error", text: e.message });
@@ -563,7 +574,7 @@ function connect() {
         pump();
       }
       if (!socket.paired) return;
-      if (m.type === "task") void execute(m.task);
+      if (m.type === "task") void execute(m.task, m.rejectedTurns);
       if (m.type === "stop") store.set("cancel:" + m.id, { requested: true });
       if (m.type === "decision") {
         store.decide("approval:" + m.id, m.decision);

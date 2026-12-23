@@ -61,9 +61,9 @@ skill roots, MCP configuration and provider limitations.
 
 ## Permissions and themes
 
-New conversations default to Edit workspace, which uses the native provider’s workspace and approval controls. Choose Read / plan for read-only work or explicitly select Full access for commands and tools that need broader permissions under the runner account. Existing conversations retain their permission mode until you change it after the current turn stops. Full access does not grant OS privileges or bypass authentication, configured read-only repositories, protected worktree operations, deployment intent or production release gates. Provider permissions are not equivalent OS sandboxes; use a separate account/container for untrusted code.
+New conversations default to Full access under the runner account. Choose Edit workspace for the native provider’s workspace and approval controls or Read / plan for read-only work. You can select permissions for the next turn while a task is running. Finish or stop the current turn and send a follow-up to apply the selected permissions. Full access does not grant OS privileges or bypass authentication, configured read-only repositories, protected worktree operations, deployment intent or production release gates. Provider permissions are not equivalent OS sandboxes; use a separate account/container for untrusted code.
 
-A conversation keeps its runner and repository; you can change permissions and switch providers after the current run stops. The workspace transfers the task goal and visible context; returning to a provider resumes its own native session and adds the intervening work. A provider switch does not migrate hidden reasoning or grant new permissions. Neutral is the default appearance; optional Codex, Claude and Antigravity accents change colors only.
+A conversation keeps its runner and repository; you can apply new permissions or switch providers when you send a follow-up after the current run stops. The workspace transfers the task goal and visible context; returning to a provider resumes its own native session and adds the intervening work. A provider switch does not migrate hidden reasoning or grant new permissions. Neutral is the default appearance; optional Codex, Claude and Antigravity accents change colors only.
 
 ## Remote deployment
 
