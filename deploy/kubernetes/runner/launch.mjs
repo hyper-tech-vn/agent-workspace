@@ -32,7 +32,8 @@ if (
   !Array.isArray(layout.claims) || layout.claims.length < 1 || layout.claims.length > 10 ||
   layout.claims.some(({ name, claim, path, readOnly }) =>
     !dnsLabel(name) || !dnsLabel(claim) || ["tmp", "shm"].includes(name) ||
-    !absolutePath(path) || !/^\/(data(?:\/|$)|var\/lib\/|opt\/(?:skills|profile)(?:\/|$))/.test(path) ||
+    !absolutePath(path) || !(/^\/(data(?:\/|$)|var\/lib\/)/.test(path) ||
+      (readOnly && /^\/(opt\/(?:skills|profile)(?:\/|$)|run\/brain-(?:jobs|browser)$)/.test(path))) ||
     (readOnly !== undefined && typeof readOnly !== "boolean")) ||
   new Set(layout.claims.map(({ name }) => name)).size !== layout.claims.length ||
   new Set(layout.claims.map(({ path }) => path)).size !== layout.claims.length ||
@@ -80,6 +81,10 @@ const worker = {
   args: ["node", "/app/server/worker.mjs", layout.state, id, layout.state + "/effective-config.json"],
   env: [
     { name: "HOME", value: layout.home },
+    ...(layout.claims.some(({ path, readOnly }) => path === "/opt/profile/runtime" && readOnly) ? [
+      { name: "WORKSPACE_CORE_PACKAGE", value: "/app/package.json" },
+      { name: "BRAIN_OPERATOR_CLIENT", value: "/opt/profile/runtime/hypertech-ops" },
+    ] : []),
     { name: "TMPDIR", value: "/tmp" },
     { name: "WORKSPACE_PREVIEW", value: "1" },
   ],
