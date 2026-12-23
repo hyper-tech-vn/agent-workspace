@@ -124,6 +124,7 @@ const available = Object.entries(providers)
     ...p.capabilities,
     interactiveApproval: config.protocol !== "print",
     attachments: config.protocol !== "print",
+    contextImport: config.protocol !== "print",
   }));
 const profiles = new ProfileSync();
 let profileTimer;
@@ -330,6 +331,12 @@ async function execute(task, rejectedTurns) {
   }
   if (task.previous) {
     const previous = store.task(task.previous);
+    if (previous?.status === "cancelled" &&
+        store.get("worker-start:" + previous.id) &&
+        !store.get("worker-heartbeat:" + previous.id)?.finished &&
+        await alive(previous.id))
+      return; // The hub retries the queued dispatch after the prior process exits.
+
     if (
       !previous ||
       ![

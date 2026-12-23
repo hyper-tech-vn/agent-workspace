@@ -5,6 +5,8 @@ export function openProviderPicker({
   current,
   inventory,
   onSelect,
+  importing,
+  retryCurrent,
 }) {
   const { dialog, body } = createDialog("Continue with a provider", {
     className: "provider-picker",
@@ -13,7 +15,9 @@ export function openProviderPicker({
   const note = document.createElement("p");
   note.className = "muted";
   note.textContent =
-    "Keep this workspace and conversation. Your next message continues with the selected provider.";
+    importing
+      ? "Select a provider to import this conversation into its native session."
+      : "Select a provider for this new conversation.";
   const choices = document.createElement("div");
   choices.className = "provider-choices";
   for (const provider of providers) {
@@ -22,6 +26,7 @@ export function openProviderPicker({
     choice.className = "provider-choice";
     choice.dataset.provider = provider.id;
     choice.setAttribute("aria-pressed", String(provider.id === current));
+    choice.disabled = importing && provider.id === current && !retryCurrent;
     const mark = document.createElement("span");
     mark.className = "provider-choice-mark";
     mark.textContent = marks[provider.id] || "◈";
@@ -33,7 +38,7 @@ export function openProviderPicker({
     const account = inventory?.providers?.[provider.id]?.account;
     status.textContent =
       provider.id === current
-        ? "Selected"
+        ? retryCurrent ? "Retry context import" : "Selected"
         : account?.status === "signed-in"
           ? "Signed in"
           : "Check native account";

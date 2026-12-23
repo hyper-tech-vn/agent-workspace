@@ -367,6 +367,21 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/tasks" && req.method === "POST") {
       const data = await input(req);
+      const contextImport = data.contextImport === true;
+      const importSource = contextImport ? store.task(data.previous) : null;
+      if (contextImport) {
+        if (!owns(importSource, actor))
+          return json(res, 404, { error: "Conversation not found" });
+        Object.assign(data, {
+          runner: importSource.runner,
+          project: importSource.project,
+          mode: importSource.mode,
+          recover: importSource.status === "uncertain",
+          prompt: "Import conversation context",
+          deploy: false,
+          files: [],
+        });
+      }
       data.mode ??= defaultPermissionMode;
       if (
         !/^[0-9a-f-]{36}$/i.test(data.id) ||
@@ -380,7 +395,7 @@ const server = createServer(async (req, res) => {
       if (
         !runner ||
         runner.owner !== actor ||
-        !runner.providers.some((p) => p.id === data.provider)
+        !runner.providers.some((p) => p.id === data.provider && (!contextImport || p.contextImport === true))
       )
         return json(res, 409, { error: "Selected provider is not connected" });
       const old = store.task(data.id);
@@ -388,6 +403,7 @@ const server = createServer(async (req, res) => {
         if (!owns(old, actor))
           return json(res, 409, { error: "Task ID unavailable" });
         if (
+          Boolean(old.contextImport) !== contextImport ||
           old.prompt !== data.prompt ||
           old.provider !== data.provider ||
           old.runner !== data.runner ||
@@ -424,6 +440,9 @@ const server = createServer(async (req, res) => {
           });
       }
       const previous = data.previous ? store.task(data.previous) : null;
+      if (contextImport && previous.provider === data.provider &&
+          !(previous.contextImport && previous.status !== "completed"))
+        return json(res, 409, { error: "This provider already owns the conversation" });
       const project = previous?.project || data.project || null;
       if (project && !runner.projects?.some((p) => p.id === project))
         return json(res, 400, { error: "Select a configured repository" });
@@ -446,6 +465,7 @@ const server = createServer(async (req, res) => {
       const task = {
         id: data.id,
         owner: actor,
+        ...(contextImport ? { contextImport: true } : {}),
         project,
         deploy: data.deploy === true,
         recover: data.recover === true,

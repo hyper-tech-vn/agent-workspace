@@ -41,10 +41,8 @@ export class ApprovalQueue {
       if (row?.status === "pending")
         this.store.set("approval:" + id, { ...row, status: "expired" });
       this.emit({ type: "approval-resolved", id });
-      this.emit({
-        type: "status",
-        status: this.signal?.aborted ? "cancelled" : "running",
-      });
+      if (!this.signal?.aborted && !this.store.get("cancel:" + this.taskId)?.requested)
+        this.emit({ type: "status", status: "running" });
     }
   }
 }

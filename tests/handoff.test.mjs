@@ -83,6 +83,24 @@ test("one task crosses providers and returns to its own native session with only
       /changed in another client/,
     );
     assert.equal(store.task("four").conversationId, "one");
+    store.status("four", "completed", "codex-session");
+    const importTurn = {
+      ...second,
+      id: "import-claude",
+      previous: "four",
+      contextImport: true,
+      files: [],
+      prompt: "Import conversation context",
+    };
+    store.add(importTurn);
+    const imported = await prepareTurn(store, importTurn, root);
+    assert.equal(imported.nativeId, "claude-session");
+    assert.match(imported.prompt, /Do not carry out tasks, call tools, or change files/);
+    assert.deepEqual(imported.context.history.map((r) => r.provider), ["antigravity", "codex"]);
+    store.status(importTurn.id, "completed", "claude-session");
+    const followUp = { ...second, previous: importTurn.id, prompt: "Continue" };
+    assert.equal((await prepareTurn(store, followUp, root)).nativeId, "claude-session");
+
   } finally {
     store.close();
     await rm(root, { recursive: true, force: true });

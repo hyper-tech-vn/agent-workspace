@@ -342,6 +342,7 @@ export async function codexTurn(
     });
     rpc.notify("initialized", {});
     const permissions = codexPolicy(task.mode);
+    if (task.contextImport) permissions.approvalPolicy = "never";
     const policy = {
       cwd,
       approvalPolicy: permissions.approvalPolicy,

@@ -42,7 +42,8 @@ export async function claudeTurn(
     ...(task.mode === "full-access"
       ? { allowDangerouslySkipPermissions: true }
       : {}),
-    settingSources: ["user", "project", "local"],
+    settingSources: task.contextImport ? [] : ["user", "project", "local"],
+    ...(task.contextImport ? { tools: [] } : {}),
     includePartialMessages: true,
     ...(task.nativeId ? { resume: task.nativeId } : {}),
     ...(task.model ? { model: task.model } : {}),

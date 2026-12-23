@@ -32,6 +32,7 @@ const state = {
   refreshError: "",
   connection: "connecting",
   busy: false,
+  importingProviders: [],
   authenticated: false,
   loginMethod: "password",
   name: "Agent Workspace",
@@ -485,6 +486,7 @@ function render() {
           await post("logout", {});
           clearOutbox();
           drafts.clear();
+          permissionDrafts.clear();
           fileDrafts.clear();
           selectedFiles = [];
           state.authenticated = false;
@@ -518,7 +520,7 @@ function render() {
       el("strong", {}, title),
       button("", () => chooseProvider(), {
         class: "provider-badge",
-        "aria-label": "Choose provider for next message",
+        "aria-label": "Choose provider for this conversation",
         "aria-haspopup": "dialog",
       }),
       el(
@@ -655,10 +657,13 @@ function render() {
     const badge = main.querySelector(".provider-badge");
     const name = provider.selectedOptions[0]?.textContent || "Agent";
     badge.textContent =
-      (task && task.provider !== provider.value ? "Next: " : "") + name;
+      name;
     badge.title =
-      "Next message: " + name + ". Native sessions start when you send.";
-    if (providerButton) providerButton.textContent = name + " ⌄";
+      task ? "Provider for this conversation: " + name : "Provider for the new conversation: " + name;
+    if (providerButton) {
+      providerButton.textContent = name + " ⌄";
+      providerButton.dataset.provider = provider.value;
+    }
   }
   function fillProviders() {
     provider.replaceChildren();
@@ -675,12 +680,12 @@ function render() {
       provider.options[0]?.value ||
       "";
     if (!provider.value && provider.options.length) provider.selectedIndex = 0;
-    applyProviderTheme(provider.value);
+    applyProviderTheme(main, provider.value);
     updateProviderBadge();
   }
   fillProviders();
   provider.addEventListener("change", () => {
-    applyProviderTheme(provider.value);
+    applyProviderTheme(main, provider.value);
     updateProviderBadge();
   });
   runner.addEventListener("change", fillProviders);
@@ -750,19 +755,57 @@ function render() {
   if (task) {
     runner.disabled = true;
     provider.disabled =
-      state.busy ||
+      state.busy || state.importingProviders.includes(task?.id) ||
       !["completed", "failed", "cancelled", "uncertain"].includes(task.status);
+  }
+  function adoptContinuation(id, selectedMode) {
+    const draft = document.querySelector("#prompt")?.value || "";
+    drafts.set(id, draft);
+    fileDrafts.set(id, selectedFiles);
+    const nextMode = selectedMode || permissionDrafts.get(state.selected);
+    if (nextMode) permissionDrafts.set(id, nextMode);
+    setSelected(id);
   }
   function chooseProvider() {
     if (provider.disabled) return;
     const target = state.runners.find(r => r.id === runner.value);
     closeMobileSidebar();
     openProviderPicker({
-      providers: target?.providers || [], current: provider.value, inventory: target?.inventory,
-      onSelect: id => {
-        provider.value = id;
-        provider.dispatchEvent(new Event("change", { bubbles: true }));
-        document.querySelector("#prompt")?.focus();
+      providers: (target?.providers || []).filter((item) =>
+        !task || item.contextImport || item.id === provider.value),
+      current: provider.value,
+      importing: Boolean(task),
+      retryCurrent: Boolean(task?.contextImport && task.status !== "completed"),
+      inventory: target?.inventory,
+      onSelect: async (id) => {
+        if (!task) {
+          provider.value = id;
+          provider.dispatchEvent(new Event("change", { bubbles: true }));
+          document.querySelector("#prompt")?.focus();
+          return;
+        }
+        if (state.selected !== task.id || state.importingProviders.includes(task.id) || state.busy)
+          return;
+        state.importingProviders.push(task.id);
+        state.sendError = "";
+        render();
+        try {
+          const accepted = await post("tasks", {
+            id: crypto.randomUUID(),
+            previous: task.id,
+            provider: id,
+            contextImport: true,
+          });
+          if (!state.tasks.some((item) => item.id === accepted.id))
+            state.tasks.push(accepted);
+          if (state.selected === task.id) adoptContinuation(accepted.id);
+        } catch (error) {
+          if (state.selected === task.id) state.sendError = error.message;
+        } finally {
+          state.importingProviders = state.importingProviders.filter((id) => id !== task.id);
+          render();
+          await sync();
+        }
       },
     });
   }
@@ -818,7 +861,7 @@ function render() {
   });
   const error = el("p", { class: "error" });
   error.textContent = state.sendError;
-  const nativeQueue = task?.nativeQueue &&
+  const nativeQueue = !task?.contextImport && task?.nativeQueue &&
     ["running", "waiting-approval"].includes(task.status);
   const nativeName = task?.provider === "claude" ? "Claude" : "Codex";
   const sendLabel = nativeQueue ? "Queue in " + nativeName : "Send task";
@@ -835,6 +878,7 @@ function render() {
   }
   submit.disabled =
     state.busy ||
+    state.importingProviders.includes(task?.id) ||
     Boolean(uncertain) ||
     state.connection !== "live" ||
     !runner.value ||
@@ -1146,9 +1190,54 @@ function render() {
       ? el(
           "p",
           { class: "workspace-lock-note" },
-          "Current turn: " + [...mode.options].find((option) => option.value === task.mode)?.textContent +
+          "Current turn: " + (task.contextImport ? "Read / plan (context import)" : [...mode.options].find((option) => option.value === task.mode)?.textContent) +
             ". Finish or stop this turn, then send with the selected permissions.",
         )
+      : null,
+    fixedDeployIntent && !task.contextImport
+      ? button("Stop and continue with selected permissions", async () => {
+          if (state.busy || state.selected !== task.id || mode.value === task.mode) return;
+          const selectedMode = mode.value;
+          const origin = task.id;
+          state.busy = true;
+          state.sendError = "";
+          workspaceInfo.close();
+          render();
+          try {
+            await post("stop", { id: origin });
+            let stopped;
+            for (let attempt = 0; attempt < 40; attempt++) {
+              const detail = await api("task?id=" + encodeURIComponent(origin));
+              if (detail.head !== origin)
+                throw Error("The conversation changed. Reload it before continuing.");
+              if (["cancelled", "completed", "failed", "uncertain"].includes(detail.task?.status)) {
+                stopped = detail.task;
+                break;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 500));
+            }
+            if (!stopped) throw Error("The current turn has not stopped yet. Check its status before continuing.");
+            const accepted = await post("tasks", {
+              id: crypto.randomUUID(),
+              previous: origin,
+              runner: task.runner,
+              provider: task.provider,
+              mode: selectedMode,
+              deploy: task.deploy === true && selectedMode !== "read-only",
+              recover: true,
+              prompt: "Continue the original request from the checkpoint. Check existing results and pending actions before proceeding. Do not repeat any external write whose outcome is uncertain.",
+            });
+            if (!state.tasks.some((item) => item.id === accepted.id))
+              state.tasks.push(accepted);
+            if (state.selected === origin) adoptContinuation(accepted.id, selectedMode);
+          } catch (error) {
+            if (state.selected === origin) state.sendError = error.message;
+          } finally {
+            state.busy = false;
+            render();
+            await sync();
+          }
+        }, { class: "apply-permissions" })
       : null,
     task
       ? el(
@@ -1158,6 +1247,15 @@ function render() {
         )
       : null,
   );
+  const applyPermissions = workspaceBody.querySelector(".apply-permissions");
+  if (applyPermissions) {
+    const updateApplyPermissions = () => {
+      applyPermissions.hidden = mode.value === task.mode;
+      applyPermissions.disabled = state.busy || state.connection !== "live";
+    };
+    mode.addEventListener("change", updateApplyPermissions);
+    updateApplyPermissions();
+  }
   preferencesBody.append(
     el(
       "section",
@@ -1231,24 +1329,17 @@ function render() {
       restored.setSelectionRange(...selection);
   }
 }
-function applyProviderTheme(
-  provider = document.documentElement.dataset.provider || "codex",
-) {
+function applyProviderTheme(main, provider) {
   const allowed = ["codex", "claude", "antigravity"];
   const current = allowed.includes(provider) ? provider : "codex";
-  document.documentElement.dataset.provider = current;
-  document.documentElement.dataset.theme = current;
-  const themeColor = document.querySelector('meta[name="theme-color"]');
-  if (themeColor)
-    themeColor.content = getComputedStyle(document.documentElement)
-      .getPropertyValue("--workspace-bg")
-      .trim();
+  main.dataset.provider = current;
+  main.dataset.theme = current;
 }
 function appearanceNote() {
   return el(
     "small",
     { class: "muted" },
-    "Automatically follows the selected provider.",
+    "The chat appearance follows its provider.",
   );
 }
 
@@ -1311,6 +1402,7 @@ async function sync() {
       if (lastOwner && data.owner && lastOwner !== data.owner) {
         clearOutbox();
         drafts.clear();
+        permissionDrafts.clear();
         fileDrafts.clear();
         selectedFiles = [];
         state.selected = "";
@@ -1326,6 +1418,11 @@ async function sync() {
         const detail = await api("task?id=" + encodeURIComponent(selected));
         if (state.selected === selected) {
           if (detail.head && detail.head !== selected) {
+            const prompt = document.querySelector("#prompt");
+            if (prompt) drafts.set(detail.head, prompt.value);
+            fileDrafts.set(detail.head, selectedFiles);
+            const selectedMode = permissionDrafts.get(selected);
+            if (selectedMode) permissionDrafts.set(detail.head, selectedMode);
             state.selected = detail.head;
             state.detail = null;
             pending = true;
