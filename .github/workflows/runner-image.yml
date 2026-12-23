@@ -41,4 +41,17 @@ jobs:
       env:
         REPOSITORY: ${{ github.repository }}
         DIGEST: ${{ steps.build.outputs.digest }}
-      run: printf 'Runner image `ghcr.io/%s-runner@%s`\n' "$REPOSITORY" "$DIGEST" >>"$GITHUB_STEP_SUMMARY"
+      run: |
+        [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+        image="ghcr.io/${REPOSITORY}-runner@${DIGEST}"
+        jq -n --arg repo "$REPOSITORY" --arg source "$GITHUB_SHA" --arg image "$image" \
+          --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+          '{repository: $repo, source: $source, image: $image, run: $run, attempt: $attempt}' > runner-image.json
+        printf 'Runner image `%s`\n' "$image" >>"$GITHUB_STEP_SUMMARY"
+    - name: Publish exact runner receipt
+      if: github.event_name == 'push'
+      uses: actions/upload-artifact@v4
+      with:
+        name: workspace-runner-image
+        path: runner-image.json
+        if-no-files-found: error
