@@ -508,7 +508,7 @@ export class Projects {
               "view",
               w.branch,
               "--json",
-              "number,headRefName,baseRefName,state,headRefOid",
+              "number,headRefName,baseRefName,state,headRefOid,statusCheckRollup",
             ],
             { cwd: w.cwd, timeout: 30000 },
           );
@@ -520,17 +520,27 @@ export class Projects {
             pr.state !== "OPEN"
           )
             throw Error("An open feature → main PR is required");
-          const check = await exec(
-            "gh",
-            ["pr", "checks", String(pr.number), "--json", "bucket,name,link"],
-            { cwd: w.cwd, timeout: 30000 },
-          );
-          const checks = JSON.parse(check.stdout);
-          if (
-            !checks.length ||
-            checks.some((c) => !["pass", "skipping"].includes(c.bucket))
-          )
-            throw Error("All CI checks must pass before merge");
+          await git(w.cwd, ["fetch", "origin", base]);
+          try {
+            await git(w.cwd, [
+              "merge-base", "--is-ancestor", "refs/remotes/origin/" + base, current.head,
+            ]);
+          } catch {
+            throw Error("Feature is behind the latest origin/" + base + "; update it and review a fresh diff before merging");
+          }
+          if (!Array.isArray(pr.statusCheckRollup))
+            throw Error("GitHub did not provide the status of this PR's checks");
+          if (pr.statusCheckRollup.length) {
+            const check = await exec(
+              "gh",
+              ["pr", "checks", String(pr.number), "--json", "bucket,name,link"],
+              { cwd: w.cwd, timeout: 30000 },
+            );
+            const checks = JSON.parse(check.stdout);
+            if (!checks.length || checks.some((c) => !["pass", "skipping"].includes(c.bucket)))
+              throw Error("All CI checks must pass before merge");
+          }
+          // GitHub still enforces required workflows, reviews and branch protection.
           const merged = await exec(
             "gh",
             [

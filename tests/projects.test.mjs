@@ -102,6 +102,46 @@ test("continuations compare upstream without changing edits and new features use
     await f.cleanup();
   }
 });
+test("normal GitHub merge accepts a PR with no configured checks only after syncing upstream", async () => {
+  const f = await fixture();
+  const originalPath = process.env.PATH;
+  try {
+    const id = randomUUID();
+    const feature = await f.projects.workspace({ id, project: "demo" });
+    const main = (await f.projects.selected("demo", "main")).cwd;
+    await writeFile(join(main, "upstream.txt"), "new upstream\n");
+    await git(main, ["add", "upstream.txt"]);
+    await git(main, ["commit", "-m", "upstream"]);
+    await git(main, ["push", "origin", "main"]);
+
+    await writeFile(join(f.root, "gh"), `#!/bin/sh
+case "$1 $2" in
+  "pr view")
+    printf '{"number":1,"headRefName":"%s","baseRefName":"main","state":"OPEN","headRefOid":"%s","statusCheckRollup":[]}\\n' "$(git branch --show-current)" "$(git rev-parse HEAD)"
+    ;;
+  "pr merge")
+    [ "$4" = "--merge" ] && [ "$5" = "--match-head-commit" ] && [ "$6" = "$(git rev-parse HEAD)" ] || exit 1
+    git push origin HEAD:main
+    ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+    process.env.PATH = f.root + ":" + originalPath;
+    const old = await f.projects.plan("demo", id, "merge-pr");
+    await assert.rejects(f.projects.apply(old.id), /behind the latest origin\/main/);
+    const sync = await f.projects.plan("demo", id, "merge-main");
+    await f.projects.apply(sync.id);
+    await writeFile(join(feature.cwd, "feature.txt"), "feature\n");
+    await git(feature.cwd, ["add", "feature.txt"]);
+    await git(feature.cwd, ["commit", "-m", "feature"]);
+    const ready = await f.projects.plan("demo", id, "merge-pr");
+    await f.projects.apply(ready.id);
+    assert.equal(await git(main, ["rev-parse", "HEAD"]), await git(feature.cwd, ["rev-parse", "HEAD"]));
+  } finally {
+    process.env.PATH = originalPath;
+    await f.cleanup();
+  }
+});
 test("task edits use a distinct feature worktree; browser refuses secrets and symlink escapes", async () => {
   const f = await fixture();
   try {

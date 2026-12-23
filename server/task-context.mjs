@@ -25,7 +25,8 @@ async function projectFile(cwd, path, max = 32000) {
 export async function contextCatalog(cwd) {
   const instructions = [];
   try {
-    const file = await projectFile(cwd, "AGENTS.md");
+    // The catalog sends only a path and fingerprint, not the instruction body.
+    const file = await projectFile(cwd, "AGENTS.md", 128 * 1024);
     instructions.push({ path: file.path, hash: file.hash });
   } catch (e) {
     if (e.code !== "ENOENT") throw e;
@@ -144,7 +145,7 @@ export async function prepareTurn(store, task, cwd, config = {}) {
   if (process.env.CODEX_HOME) {
     for (const name of ["AGENTS.override.md", "AGENTS.md"]) {
       try {
-        const global = await projectFile(process.env.CODEX_HOME, name);
+        const global = await projectFile(process.env.CODEX_HOME, name, 128 * 1024);
         catalog.instructions.unshift({
           path: resolve(process.env.CODEX_HOME, global.path), hash: global.hash,
         });

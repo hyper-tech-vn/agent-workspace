@@ -125,7 +125,7 @@ try {
       );
     prompt +=
       ((task.autoDeploy ?? task.deploy) ? "\n\nAutomatic deployment after implementation is enabled." : "\n\nThe current user turn explicitly requests deployment.") +
-      " Use the existing release workflow for the requested environment and scope. Check the published base, current runtime, dirty changes, and prior receipts before choosing the target or publishing. Preserve reviewer/environment gates. Reuse completed checks for unchanged source; use the normal CI gate and do not launch duplicate heavy verification. Follow the exact revision/pipeline through rollout and verify the requested behavior. Use deploy_status with the exact GitHub run and source for a project without an adapter. Report real blockers with their URLs; a completed reply or successful build is not proof of rollout. Trusted project deployment instructions:\n" +
+      " Use the existing release workflow for the requested environment and scope. Check the published base, current runtime, dirty changes, and prior receipts before choosing the target or publishing. Preserve reviewer/environment gates. Reuse completed checks for unchanged source; use the normal CI gate and do not launch duplicate heavy verification. Follow the exact revision/pipeline through rollout and verify the requested behavior. For a project without an adapter, use deploy_status with the exact GitHub run and source of the change being released. Do not register a run for the baseline as the receipt for a new release. Report real blockers with their URLs; a completed reply or successful build is not proof of rollout. Trusted project deployment instructions:\n" +
       project.deploy;
   } else
     prompt +=
