@@ -6,13 +6,15 @@ const env = process.env;
 const namespace = env.RUNNER_NAMESPACE;
 const image = env.RUNNER_IMAGE;
 const previousImage = env.RUNNER_PREVIOUS_IMAGE;
+const qaService = env.RUNNER_QA_SERVICE;
 const digestReference = /^[a-z0-9][a-z0-9.:/_-]+@sha256:[0-9a-f]{64}$/;
 const credentials = "/var/run/secrets/kubernetes.io/serviceaccount";
 if (
   !["start", "status"].includes(action) ||
   !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id ?? "") ||
   !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(namespace ?? "") ||
-  !digestReference.test(image ?? "") || (previousImage && !digestReference.test(previousImage))
+  !digestReference.test(image ?? "") || (previousImage && !digestReference.test(previousImage)) ||
+  (qaService && !/^[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*\.svc:8080$/.test(qaService))
 ) throw Error("Expected scoped Kubernetes runner configuration and task UUID");
 
 const layout = env.RUNNER_WORKER_LAYOUT
@@ -90,6 +92,10 @@ const worker = {
     ] : []),
     { name: "TMPDIR", value: "/tmp" },
     { name: "WORKSPACE_PREVIEW", value: "1" },
+    ...(qaService ? [
+      { name: "QA_SERVICE", value: qaService },
+      { name: "QA_PREVIEW_HOST", valueFrom: { fieldRef: { fieldPath: "status.podIP" } } },
+    ] : []),
   ],
   securityContext: {
     allowPrivilegeEscalation: false,

@@ -8,8 +8,10 @@ import { setTimeout as pause } from "node:timers/promises";
 const [urlText, ...args] = process.argv.slice(2);
 const split = args.indexOf("--");
 const url = new URL(urlText);
+const sharedQa = process.env.QA_SERVICE && args[split + 1] === "workspace-qa" &&
+  url.hostname === process.env.QA_PREVIEW_HOST && Number(url.port) >= 4100 && Number(url.port) <= 4199;
 if (
-  url.protocol !== "http:" || url.hostname !== "127.0.0.1" ||
+  url.protocol !== "http:" || (url.hostname !== "127.0.0.1" && !sharedQa) ||
   !url.port || url.username || url.password || split < 1 || split === args.length - 1
 ) throw Error("Usage: with-preview http://127.0.0.1:PORT/health APP [ARGS...] -- BROWSER_SCRIPT [ARGS...]");
 
