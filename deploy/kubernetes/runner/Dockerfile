@@ -14,7 +14,12 @@ COPY server ./server
 COPY public ./public
 COPY deploy/kubernetes/runner/launch.mjs ./launch.mjs
 COPY deploy/kubernetes/runner/with-preview.mjs /usr/local/bin/with-preview
+COPY deploy/kubernetes/runner/install-antigravity.py ./install-antigravity.py
 RUN node "$(npm root -g)/@anthropic-ai/claude-code/install.cjs" \
-    && chmod 0755 /usr/local/bin/with-preview && codex --version && claude --version
+    && python3 /app/install-antigravity.py \
+    && groupadd --gid 986 workspace-owner \
+    && useradd --uid 999 --gid 986 --no-create-home --home-dir /data/home workspace-owner \
+    && chmod 0755 /usr/local/bin/with-preview \
+    && codex --version && claude --version && agy --version
 USER node
 ENV HOME=/data/home PLAYWRIGHT_MCP_BROWSER=chromium

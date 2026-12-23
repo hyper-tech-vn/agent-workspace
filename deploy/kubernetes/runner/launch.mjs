@@ -5,13 +5,43 @@ const [action, id] = process.argv.slice(2);
 const env = process.env;
 const namespace = env.RUNNER_NAMESPACE;
 const image = env.RUNNER_IMAGE;
+const previousImage = env.RUNNER_PREVIOUS_IMAGE;
+const digestReference = /^[a-z0-9][a-z0-9.:/_-]+@sha256:[0-9a-f]{64}$/;
 const credentials = "/var/run/secrets/kubernetes.io/serviceaccount";
 if (
   !["start", "status"].includes(action) ||
   !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id ?? "") ||
   !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(namespace ?? "") ||
-  !/^[a-z0-9][a-z0-9.:/_-]+@sha256:[0-9a-f]{64}$/.test(image ?? "")
+  !digestReference.test(image ?? "") || (previousImage && !digestReference.test(previousImage))
 ) throw Error("Expected scoped Kubernetes runner configuration and task UUID");
+
+const layout = env.RUNNER_WORKER_LAYOUT
+  ? JSON.parse(await readFile(env.RUNNER_WORKER_LAYOUT, "utf8"))
+  : {
+      uid: 1000, gid: 1000, state: "/data/state", home: "/data/home",
+      claims: [{ name: "workspace", claim: "workspace-runner-state", path: "/data" }],
+    };
+const absolutePath = (value) =>
+  typeof value === "string" && /^\/(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+$/.test(value) &&
+  !value.split("/").some((part) => part === "." || part === "..");
+const dnsLabel = (value) => typeof value === "string" && /^[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(value);
+const covered = (path) => layout.claims.some(({ path: root, readOnly }) =>
+  !readOnly && (path === root || path.startsWith(root + "/")));
+if (
+  !Number.isInteger(layout.uid) || layout.uid < 999 || layout.uid > 65535 ||
+  !Number.isInteger(layout.gid) || layout.gid < 1 || layout.gid > 65535 ||
+  (layout.applyFsGroup !== undefined && typeof layout.applyFsGroup !== "boolean") ||
+  !absolutePath(layout.state) || !absolutePath(layout.home) ||
+  !Array.isArray(layout.claims) || layout.claims.length < 1 || layout.claims.length > 10 ||
+  layout.claims.some(({ name, claim, path, readOnly }) =>
+    !dnsLabel(name) || !dnsLabel(claim) || ["tmp", "shm"].includes(name) ||
+    !absolutePath(path) || !(/^\/(data(?:\/|$)|var\/lib\/)/.test(path) ||
+      (readOnly && /^\/(opt\/(?:skills|profile)(?:\/|$)|run\/brain-(?:jobs|browser)$)/.test(path))) ||
+    (readOnly !== undefined && typeof readOnly !== "boolean")) ||
+  new Set(layout.claims.map(({ name }) => name)).size !== layout.claims.length ||
+  new Set(layout.claims.map(({ path }) => path)).size !== layout.claims.length ||
+  !covered(layout.state) || !covered(layout.home)
+) throw Error("Invalid trusted worker filesystem layout");
 
 const name = "workspace-" + id;
 const jobs = "/apis/batch/v1/namespaces/" + namespace + "/jobs";
@@ -51,8 +81,13 @@ async function api(method, path, value) {
 const worker = {
   name: "worker",
   image,
-  args: ["node", "/app/server/worker.mjs", "/data/state", id, "/data/state/effective-config.json"],
+  args: ["node", "/app/server/worker.mjs", layout.state, id, layout.state + "/effective-config.json"],
   env: [
+    { name: "HOME", value: layout.home },
+    ...(layout.claims.some(({ path, readOnly }) => path === "/opt/profile/runtime" && readOnly) ? [
+      { name: "WORKSPACE_CORE_PACKAGE", value: "/app/package.json" },
+      { name: "BRAIN_OPERATOR_CLIENT", value: "/opt/profile/runtime/hypertech-ops" },
+    ] : []),
     { name: "TMPDIR", value: "/tmp" },
     { name: "WORKSPACE_PREVIEW", value: "1" },
   ],
@@ -66,7 +101,7 @@ const worker = {
     limits: { cpu: "2", memory: "3Gi", "ephemeral-storage": "2Gi" },
   },
   volumeMounts: [
-    { name: "workspace", mountPath: "/data" },
+    ...layout.claims.map(({ name, path, readOnly = false }) => ({ name, mountPath: path, readOnly })),
     { name: "tmp", mountPath: "/tmp" },
     { name: "shm", mountPath: "/dev/shm" },
   ],
@@ -89,12 +124,16 @@ if (action === "start") {
           restartPolicy: "Never",
           terminationGracePeriodSeconds: 20,
           securityContext: {
-            runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000,
-            fsGroup: 1000, seccompProfile: { type: "RuntimeDefault" },
+            runAsNonRoot: true, runAsUser: layout.uid, runAsGroup: layout.gid,
+            ...(layout.applyFsGroup === false ? {} : {
+              fsGroup: layout.gid, fsGroupChangePolicy: "OnRootMismatch",
+            }),
+            seccompProfile: { type: "RuntimeDefault" },
           },
           containers: [worker],
           volumes: [
-            { name: "workspace", persistentVolumeClaim: { claimName: "workspace-runner-state" } },
+            ...layout.claims.map(({ name, claim, readOnly = false }) =>
+              ({ name, persistentVolumeClaim: { claimName: claim, readOnly } })),
             { name: "tmp", emptyDir: { sizeLimit: "1Gi" } },
             { name: "shm", emptyDir: { medium: "Memory", sizeLimit: "128Mi" } },
           ],
@@ -114,7 +153,9 @@ if (result.status === 404 && action === "status") {
   if (
     result.status !== 200 ||
     result.value.metadata?.labels?.["app.kubernetes.io/name"] !== "workspace-worker" ||
-    recorded?.image !== image || recorded?.args?.[3] !== id
+    !(recorded?.image === image || (action === "status" && previousImage && recorded?.image === previousImage)) ||
+    recorded?.args?.[3] !== id ||
+    recorded?.args?.[2] !== layout.state
   ) throw Error("Kubernetes could not verify the exact worker: HTTP " + result.status);
   const terminal = result.value.metadata.deletionTimestamp ||
     result.value.status?.conditions?.some(({ type, status }) =>

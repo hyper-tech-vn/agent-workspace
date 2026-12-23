@@ -2,10 +2,9 @@ name: Kubernetes runner image
 
 on:
   pull_request:
-    paths: ['deploy/kubernetes/runner/**', '.github/workflows/runner-image.yml']
+    paths: ['server/**', 'package*.json', 'deploy/kubernetes/runner/**', '.github/workflows/runner-image.yml']
   push:
     branches: [main]
-    paths: ['server/**', 'public/**', 'package*.json', 'deploy/kubernetes/runner/**', '.github/workflows/runner-image.yml']
 
 permissions:
   contents: read

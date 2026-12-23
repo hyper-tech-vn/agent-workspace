@@ -132,6 +132,7 @@ export async function prepareTurn(store, task, cwd, config = {}) {
   for (let index = chain.length - 1; index >= 0; index--)
     if (
       chain[index].provider === task.provider &&
+      (chain[index].nativeProfile || null) === (config.nativeProfile || null) &&
       chain[index].nativeId &&
       (chain[index].status === "completed" ||
         (task.recover && chain[index].status === "uncertain"))
