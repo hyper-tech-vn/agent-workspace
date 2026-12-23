@@ -6,6 +6,21 @@ import { tmpdir } from "node:os";
 import { Store } from "../server/store.mjs";
 import { prepareTurn, contextCatalog } from "../server/task-context.mjs";
 
+test("a long repository AGENTS file remains available as an instruction reference", async () => {
+  const root = await mkdtemp(join(tmpdir(), "workspace-long-instructions-"));
+  try {
+    const document = "Keep release review.\n".repeat(1800);
+    assert.ok(Buffer.byteLength(document) > 32000);
+    await writeFile(join(root, "AGENTS.md"), document);
+    const { instructions } = await contextCatalog(root);
+    assert.deepEqual(Object.keys(instructions[0]), ["path", "hash"]);
+    assert.equal(instructions[0].path, "AGENTS.md");
+    assert.match(instructions[0].hash, /^[a-f0-9]{64}$/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("one task crosses providers and returns to its own native session with only missing turns", async () => {
   const root = await mkdtemp(join(tmpdir(), "workspace-handoff-")),
     store = new Store(":memory:");
