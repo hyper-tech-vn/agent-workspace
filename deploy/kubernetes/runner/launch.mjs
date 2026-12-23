@@ -5,12 +5,14 @@ const [action, id] = process.argv.slice(2);
 const env = process.env;
 const namespace = env.RUNNER_NAMESPACE;
 const image = env.RUNNER_IMAGE;
+const previousImage = env.RUNNER_PREVIOUS_IMAGE;
+const digestReference = /^[a-z0-9][a-z0-9.:/_-]+@sha256:[0-9a-f]{64}$/;
 const credentials = "/var/run/secrets/kubernetes.io/serviceaccount";
 if (
   !["start", "status"].includes(action) ||
   !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id ?? "") ||
   !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(namespace ?? "") ||
-  !/^[a-z0-9][a-z0-9.:/_-]+@sha256:[0-9a-f]{64}$/.test(image ?? "")
+  !digestReference.test(image ?? "") || (previousImage && !digestReference.test(previousImage))
 ) throw Error("Expected scoped Kubernetes runner configuration and task UUID");
 
 const layout = env.RUNNER_WORKER_LAYOUT
@@ -148,7 +150,8 @@ if (result.status === 404 && action === "status") {
   if (
     result.status !== 200 ||
     result.value.metadata?.labels?.["app.kubernetes.io/name"] !== "workspace-worker" ||
-    recorded?.image !== image || recorded?.args?.[3] !== id ||
+    !(recorded?.image === image || (action === "status" && previousImage && recorded?.image === previousImage)) ||
+    recorded?.args?.[3] !== id ||
     recorded?.args?.[2] !== layout.state
   ) throw Error("Kubernetes could not verify the exact worker: HTTP " + result.status);
   const terminal = result.value.metadata.deletionTimestamp ||
