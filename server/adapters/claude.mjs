@@ -115,8 +115,16 @@ export async function claudeTurn(
   const publishQueue = () =>
     emit({
       type: "native-queue-items",
-      items: [...queued].slice(0, 16).map(([id, prompt]) => ({ id, prompt })),
+      items: [...queued].slice(0, 16).map(([id, prompt]) => ({ id, prompt: prompt.slice(0, 8000) })),
     });
+  const startQueuedMessage = (id, atResult = false) => {
+    const text = queued.get(id);
+    if (!queued.delete(id)) return false;
+    emit({ type: "queued-user-message", id, text, ...(atResult ? { atResult: true } : {}) });
+    publishQueue();
+    completedText = "";
+    return true;
+  };
   const renderCurrent = (text) => {
     currentText = text;
     emit({
@@ -160,7 +168,7 @@ export async function claudeTurn(
         continue;
       }
       pending.add(requestId);
-      queued.set(requestId, prompt.slice(0, 8000));
+      queued.set(requestId, prompt);
       yield {
         type: "user",
         uuid: requestId,
@@ -186,7 +194,9 @@ export async function claudeTurn(
       const started =
         row.user_message_uuid ||
         (row.type === "user" && row.isReplay ? row.uuid : null);
-      if (queued.delete(started)) publishQueue();
+      const confirmedWithoutStart = row.type === "result" &&
+        [started, ...(row.user_message_uuids || [])].some((id) => queued.has(id));
+      if (row.type !== "result" && startQueuedMessage(started)) currentText = "";
       if (row.type === "rate_limit_event" && row.rate_limit_info?.status)
         quotaRejected = row.rate_limit_info.status === "rejected";
       if (row.type === "assistant" && row.error)
@@ -252,7 +262,12 @@ export async function claudeTurn(
       }
       if (row.type === "result") {
         status = row.is_error ? "failed" : "completed";
-        if (row.result) renderCurrent(row.result);
+        if (confirmedWithoutStart) {
+          for (const id of new Set([started, ...(row.user_message_uuids || [])]))
+            startQueuedMessage(id, true);
+        }
+        if (row.result || (confirmedWithoutStart && currentText))
+          renderCurrent(row.result || currentText);
         if (currentText)
           completedText = completedText
             ? completedText + "\n\n" + currentText
@@ -261,7 +276,6 @@ export async function claudeTurn(
         emit({ type: "usage", usage: row.usage });
         for (const id of row.user_message_uuids || []) {
           pending.delete(id);
-          if (queued.delete(id)) publishQueue();
         }
         pending.delete(row.user_message_uuid);
         if (receiveFollowUp && !pending.size) {

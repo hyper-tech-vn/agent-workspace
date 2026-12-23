@@ -93,6 +93,39 @@ export function turnPresentation(task, events = []) {
   return { answer, activities, artifacts, handoffs, running, phase };
 }
 
+export function expandQueuedMessages(entry) {
+  const { task } = entry;
+  const segments = [];
+  const seen = new Set();
+  let current = { ...entry, events: [] };
+  for (const row of entry.events || []) {
+    const event = row.event;
+    if (event?.type !== "queued-user-message") {
+      current.events.push(row);
+      continue;
+    }
+    if (!event.id || !event.text || seen.has(event.id)) continue;
+    seen.add(event.id);
+    const completedResponse = event.atResult
+      ? current.events.findLastIndex((entry) => entry.event?.type === "usage")
+      : -1;
+    const nextEvents = completedResponse >= 0
+      ? current.events.splice(completedResponse + 1)
+      : [];
+    segments.push({
+      ...current,
+      segmentEnded: true,
+      task: { ...current.task, status: "completed", deployment: undefined },
+    });
+    current = {
+      key: task.id + ":queue:" + event.id,
+      task: { ...task, prompt: event.text, files: [], contextImport: false },
+      events: nextEvents,
+    };
+  }
+  return [...segments, current];
+}
+
 function inline(node, text) {
   const parts = [],
     pattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^\s)]+\))/g;
@@ -473,9 +506,9 @@ export function updateTranscript(
     view.resize.observe(container);
   }
   const chain = task
-    ? [...(detail?.history || [{ task, events: detail?.events || [] }])]
+    ? (detail?.history || [{ task, events: detail?.events || [] }]).flatMap(expandQueuedMessages)
     : [];
-  const wanted = new Set(chain.map((t) => t.task.id));
+  const wanted = new Set(chain.map((t) => t.key || t.task.id));
   if (pendingSend && !wanted.has(pendingSend.id)) {
     wanted.add(pendingSend.id);
     chain.push({
@@ -502,7 +535,8 @@ export function updateTranscript(
   for (const entry of chain) {
     const item = entry.task,
       model = turnPresentation(item, entry.events);
-    let turn = view.turns.get(item.id);
+    const key = entry.key || item.id;
+    let turn = view.turns.get(key);
     if (!turn) {
       const prompt = el("article", { class: "user-message" }),
         inputs = el("div", { class: "files-row turn-inputs" }),
@@ -567,7 +601,7 @@ export function updateTranscript(
         deployment = el("details", { class: "turn-deployment" });
       const node = el(
         "section",
-        { class: "chat-turn", "data-turn": item.id },
+        { class: "chat-turn", "data-turn": key },
         prompt,
         inputs,
         earlier,
@@ -601,7 +635,7 @@ export function updateTranscript(
         artifacts,
         shown: "",
       };
-      view.turns.set(item.id, turn);
+      view.turns.set(key, turn);
       view.resize.observe(node);
       entrance(node);
     }
@@ -731,6 +765,8 @@ export function updateTranscript(
       turn.deploymentKey = deploymentKey;
     }
     turn.deployment.hidden = !item.deployment;
+    turn.status.hidden = Boolean(entry.segmentEnded);
+    turn.hint.hidden = Boolean(entry.segmentEnded);
     turn.status.dataset.phase = item.status;
     turn.status.classList.toggle(
       "is-active",

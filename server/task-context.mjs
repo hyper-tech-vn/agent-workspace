@@ -63,15 +63,22 @@ export async function contextCatalog(cwd) {
   return { instructions, skills };
 }
 export function finalText(rows) {
-  let text = "";
+  const completed = [];
+  let text = "", confirmedText = "";
   for (const { event } of rows) {
+    if (event.type === "usage") confirmedText = text;
+    if (event.type === "queued-user-message") {
+      const prior = event.atResult && confirmedText ? confirmedText : text;
+      if (prior) completed.push(prior);
+      text = confirmedText = "";
+    }
     if (event.type === "delta") text += event.text || "";
     if (event.type === "message")
       text = event.replace
         ? event.text
         : text + (text ? "\n\n" : "") + event.text;
   }
-  return text;
+  return completed.concat(text || []).join("\n\n");
 }
 function git(cwd, args) {
   const p = spawnSync("git", ["--no-optional-locks", "-C", cwd, ...args], {

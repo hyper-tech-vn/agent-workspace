@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { turnPresentation, richBlocks } from "../public/chat-stream.js";
+import { turnPresentation, richBlocks, expandQueuedMessages } from "../public/chat-stream.js";
 
 test("chat phase follows native status and the latest visible event", () => {
   const task = { status: "running" },
@@ -158,4 +158,18 @@ test("legacy Codex reconnects separate progress after tools without splitting st
     { type: "text", text: "Deployment succeeded." },
     { type: "text", text: "Verifying production." },
   ]);
+});
+
+test("confirmed queue messages use their own transcript bubbles and split subsequent replies", () => {
+  const events = [
+    { seq: 1, event: { type: "message", text: "First reply" } },
+    { seq: 2, event: { type: "queued-user-message", id: "queued", text: "Follow-up" } },
+    { seq: 3, event: { type: "delta", text: "Second reply" } },
+    { seq: 4, event: { type: "queued-user-message", id: "queued", text: "Follow-up" } },
+  ];
+  const segments = expandQueuedMessages({ task: { id: "run", status: "running", prompt: "First request" }, events });
+  assert.deepEqual(segments.map((entry) => entry.task.prompt), ["First request", "Follow-up"]);
+  assert.deepEqual(segments.map((entry) => turnPresentation(entry.task, entry.events).answer), ["First reply", "Second reply"]);
+  assert.equal(segments[0].segmentEnded, true);
+  assert.equal(segments[1].task.status, "running");
 });
