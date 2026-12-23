@@ -65,7 +65,11 @@ export function turnPresentation(task, events = []) {
   }
   const running = active.has(task.status);
   const phase =
-    task.status === "queued"
+    task.contextImport && task.status === "running"
+      ? "Importing conversation context"
+      : task.contextImport && task.status === "completed"
+        ? "Context imported"
+        : task.status === "queued"
       ? "Queued"
       : task.status === "waiting-approval"
         ? "Waiting for your approval"
@@ -617,7 +621,8 @@ export function updateTranscript(
       turn.agent.querySelector(".agent-mark"),
       { codex: ">_", claude: "✳︎", antigravity: "✦" }[item.provider] || "◈",
     );
-    setText(turn.prompt, item.prompt || "");
+    turn.prompt.hidden = Boolean(item.contextImport);
+    setText(turn.prompt, item.contextImport ? "" : item.prompt || "");
     setText(
       turn.name,
       { codex: "Codex", claude: "Claude", antigravity: "Antigravity" }[

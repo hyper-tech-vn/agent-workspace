@@ -49,6 +49,7 @@ export function continueAfterQuota(store, task, runner) {
   if (
     !task ||
     task.status !== "failed" ||
+    task.contextImport ||
     !task.routing?.enabled ||
     !runner ||
     runner.owner !== task.owner ||

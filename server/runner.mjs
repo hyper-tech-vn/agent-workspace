@@ -124,6 +124,7 @@ const available = Object.entries(providers)
     ...p.capabilities,
     interactiveApproval: config.protocol !== "print",
     attachments: config.protocol !== "print",
+    contextImport: config.protocol !== "print",
   }));
 const profiles = new ProfileSync();
 let profileTimer;
@@ -330,6 +331,12 @@ async function execute(task, rejectedTurns) {
   }
   if (task.previous) {
     const previous = store.task(task.previous);
+    if (previous?.status === "cancelled" &&
+        store.get("worker-start:" + previous.id) &&
+        !store.get("worker-heartbeat:" + previous.id)?.finished &&
+        await alive(previous.id))
+      return; // The hub retries the queued dispatch after the prior process exits.
+
     if (
       !previous ||
       ![
@@ -481,11 +488,15 @@ async function queueNativeFollowUp({
     })
   )
     throw Error("A follow-up is already being sent to the native provider");
-  while (Date.now() < expires + 12000) {
+  const receiptDeadline = expires + (action === "steer" ? 26000 : 12000);
+  while (Date.now() < receiptDeadline) {
     const receipt = store.take(receiptKey);
     if (receipt) {
       if (receipt.error) throw Error(receipt.error);
-      return { queuedSubmissionId: receipt.queuedSubmissionId };
+      return {
+        queuedSubmissionId: receipt.queuedSubmissionId,
+        ...(typeof receipt.steered === "boolean" ? { steered: receipt.steered } : {}),
+      };
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }

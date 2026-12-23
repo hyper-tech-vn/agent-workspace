@@ -7,12 +7,37 @@ import { codexTurn } from "../server/adapters/codex.mjs";
 import { antigravityTurn } from "../server/adapters/antigravity.mjs";
 const fake = `import {createInterface} from 'node:readline';
 const kind=process.argv[2],send=x=>console.log(JSON.stringify(x));
-let turn;
+let turn, queued, rejected;
 for await(const line of createInterface({input:process.stdin})){
  const r=JSON.parse(line);
  if(r.method==='initialize')send({id:r.id,result:{agentCapabilities:{loadSession:true,promptCapabilities:{image:true}}}});
  else if(r.method==='thread/start')send({id:r.id,result:{thread:{id:'codex-fixture'}}});
- else if(r.method==='thread/queue/list')send({id:r.id,result:{data:[],nextCursor:null}});
+ else if(r.method==='thread/queue/list')send({id:r.id,result:{data:queued?[queued]:[],nextCursor:null}});
+ else if(r.method==='turn/start' && r.params.input?.[0]?.text.startsWith('STEER_')){
+   turn='active-turn';
+   rejected=r.params.input[0].text==='STEER_REJECT';
+   queued={id:'steer-item',clientUserMessageId:'original-client-id',input:[{type:'text',text:'Redirect this turn'}]};
+   send({id:r.id,result:{turn:{id:turn}}});
+ }
+ else if(r.method==='thread/queue/delete'){
+   if(!queued||r.params.queuedSubmissionId!==queued.id)process.exit(6);
+   queued=null;
+   send({id:r.id,result:{deleted:true}});
+ }
+ else if(r.method==='turn/steer'){
+   if(r.params.expectedTurnId!==turn||r.params.input[0].text!=='Redirect this turn'||queued)process.exit(7);
+   if(rejected) send({id:r.id,error:{code:-32602,message:'Turn changed'}});
+   else {
+     send({id:r.id,result:{turnId:turn}});
+     send({method:'turn/completed',params:{threadId:'codex-fixture',turn:{id:turn,status:'completed'}}});
+   }
+ }
+ else if(r.method==='thread/queue/add' && rejected){
+   if(r.params.clientUserMessageId!=='original-client-id'||queued)process.exit(8);
+   send({id:r.id,result:{queuedSubmission:{id:'restored',clientUserMessageId:r.params.clientUserMessageId}}});
+   send({method:'item/completed',params:{threadId:'codex-fixture',item:{type:'userMessage',clientId:r.params.clientUserMessageId}}});
+   send({method:'turn/completed',params:{threadId:'codex-fixture',turn:{id:turn,status:'completed'}}});
+ }
  else if(r.method==='turn/start' && r.params.input?.[0]?.text==='QUEUE_FIXTURE'){
    if(turn) process.exit(4);
    turn='initial';
@@ -224,6 +249,50 @@ test("native Codex queues a follow-up on the active thread and streams its turn 
       events.some((event) => event.type === "message"),
       false,
     );
+  } finally {
+    process.env.PATH = oldPath;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Codex steers queued text once and restores it after an explicit native rejection", async () => {
+  const root = await mkdtemp(join(tmpdir(), "brain-native-steer-"));
+  const oldPath = process.env.PATH;
+  try {
+    await writeFile(join(root, "fake.mjs"), fake);
+    await writeFile(
+      join(root, "codex"),
+      `#!/bin/sh\nexec '${process.execPath}' '${join(root, "fake.mjs")}' codex "$@"\n`,
+      { mode: 0o700 },
+    );
+    process.env.PATH = root + ":" + oldPath;
+    for (const [prompt, steered] of [["STEER_ACCEPT", true], ["STEER_REJECT", false]]) {
+      const events = [];
+      let request, acknowledgement;
+      const result = await codexTurn({ prompt, mode: "read-only" }, root, {
+        signal: AbortSignal.timeout(5000),
+        emit(event) {
+          events.push(event);
+          if (event.type === "native-queue-ready")
+            request = {
+              action: "steer",
+              requestId: "steer-request",
+              queuedSubmissionId: "steer-item",
+              acknowledge: (receipt) => {
+                acknowledgement = receipt;
+              },
+            };
+        },
+        receiveFollowUp() {
+          const received = request;
+          request = null;
+          return received;
+        },
+      });
+      assert.equal(result.status, "completed");
+      assert.deepEqual(acknowledgement, { queuedSubmissionId: steered ? "steer-item" : "restored", steered });
+      assert(events.some((e) => e.text === "Steer requested: Redirect this turn"));
+    }
   } finally {
     process.env.PATH = oldPath;
     await rm(root, { recursive: true, force: true });

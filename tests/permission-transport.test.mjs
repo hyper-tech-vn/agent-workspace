@@ -63,7 +63,7 @@ test("new tasks default full access; stopped turns may change permissions withou
         id: runner,
         name: "Fixture",
         token,
-        providers: [{ id: "codex" }],
+        providers: [{ id: "codex" }, { id: "claude", contextImport: true }],
         projects: [],
       }),
     );
@@ -86,6 +86,15 @@ test("new tasks default full access; stopped turns may change permissions withou
       mode: "read-only",
     };
     assert.equal((await api("tasks", next)).status, 409);
+    const contextImport = {
+      id: randomUUID(),
+      previous: task.id,
+      provider: "claude",
+      contextImport: true,
+      deploy: true,
+      prompt: "Caller-supplied instruction must be ignored",
+    };
+    assert.equal((await api("tasks", contextImport)).status, 409);
     ws.send(
       JSON.stringify({
         type: "events",
@@ -115,6 +124,23 @@ test("new tasks default full access; stopped turns may change permissions withou
         .status,
       400,
     );
+    ws.send(JSON.stringify({
+      type: "receipt", id: next.id, status: "completed",
+    }));
+    await until(() => store.task(next.id)?.status === "completed");
+    contextImport.previous = next.id;
+    assert.equal((await api("tasks", contextImport)).status, 202);
+    assert.equal((await api("tasks", contextImport)).status, 200);
+    const imported = await until(() =>
+      messages.find((m) => m.type === "task" && m.task.id === contextImport.id),
+    );
+    assert.equal(imported.task.contextImport, true);
+    assert.equal(imported.task.provider, "claude");
+    assert.equal(imported.task.deploy, false);
+    assert.equal(imported.task.prompt, "Import conversation context");
+    assert.equal(imported.task.mode, "read-only");
+    assert.equal(store.head(task.id), contextImport.id);
+    assert.equal(store.task(task.id).provider, "codex");
   } finally {
     ws?.terminate();
     if (hub.exitCode === null) {

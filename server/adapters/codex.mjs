@@ -65,6 +65,7 @@ export async function codexTurn(
     queuedSubmissionId,
     prompt,
     offset,
+    requestId,
   }) => {
     const { data, nextCursor } = await readQueue();
     const index = data.findIndex((item) => item.id === queuedSubmissionId);
@@ -83,6 +84,64 @@ export async function codexTurn(
         },
         7000,
       );
+    } else if (action === "steer") {
+      const expectedTurnId = turnId;
+      if (!expectedTurnId || lastOutcome || settled || signal.aborted ||
+          !editableInput(item.input))
+        throw Error("This message needs a steerable active Codex turn");
+
+      // Codex exposes separate delete and steer operations. Record the text
+      // before deleting so a disconnect cannot lose the user's message.
+      const text = item.input[0].text;
+      emit({ type: "activity", text: "Steer requested: " + text });
+      const { deleted } = await rpc.call(
+        "thread/queue/delete",
+        { threadId, queuedSubmissionId },
+        7000,
+      );
+      if (!deleted)
+        throw Error("Codex has already started or removed this message");
+      followUps.delete(item.clientUserMessageId);
+      if (signal.aborted)
+        throw Error("The turn was stopped. The message is saved in chat activity.");
+
+      let receipt;
+      try {
+        receipt = await rpc.call("turn/steer", {
+          threadId,
+          expectedTurnId,
+          clientUserMessageId: requestId,
+          input: item.input,
+        }, 7000);
+      } catch (error) {
+        if (typeof error.code !== "number")
+          throw Error("Codex did not confirm steer. Check chat activity before resending.");
+        if (settled || signal.aborted)
+          throw Error("Codex rejected steer. The message is saved in chat activity.");
+        const clientUserMessageId = item.clientUserMessageId || requestId;
+        followUps.add(clientUserMessageId);
+        let restoredId;
+        try {
+          const { queuedSubmission } = await rpc.call("thread/queue/add", {
+            threadId,
+            input: item.input,
+            clientUserMessageId,
+            responsesapiClientMetadata: item.responsesapiClientMetadata,
+          }, 7000);
+          if (queuedSubmission?.clientUserMessageId !== clientUserMessageId || !queuedSubmission.id)
+            throw Error("Missing queue receipt");
+          restoredId = queuedSubmission.id;
+        } catch {
+          followUps.delete(clientUserMessageId);
+          throw Error("Codex rejected steer and did not confirm requeueing. Check chat activity before resending.");
+        }
+        emit({ type: "activity", text: "Codex rejected steer and restored the queued message" });
+        return { queuedSubmissionId: restoredId, steered: false };
+      }
+      if (receipt?.turnId !== expectedTurnId)
+        throw Error("Codex did not confirm steer. Check chat activity before resending.");
+      emit({ type: "activity", text: "Sent queued message to the active Codex turn" });
+      return { queuedSubmissionId, steered: true };
     } else if (action === "remove") {
       const { deleted } = await rpc.call(
         "thread/queue/delete",
@@ -342,6 +401,7 @@ export async function codexTurn(
     });
     rpc.notify("initialized", {});
     const permissions = codexPolicy(task.mode);
+    if (task.contextImport) permissions.approvalPolicy = "never";
     const policy = {
       cwd,
       approvalPolicy: permissions.approvalPolicy,

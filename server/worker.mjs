@@ -140,8 +140,16 @@ try {
         configPath,
       ],
     },
-    nativeTask = { ...task, prompt, nativeId: prepared.nativeId, attachments };
+    nativeTask = {
+      ...task,
+      ...(task.contextImport ? { mode: "read-only" } : {}),
+      prompt: task.contextImport ? prepared.prompt : prompt,
+      nativeId: prepared.nativeId,
+      attachments,
+    };
   let outcome;
+  if (task.contextImport && config.protocol === "print")
+    throw Error("This runner does not support native context import");
   if (config.protocol === "print") {
     const run = runNative(nativeTask, workspace.cwd, emit);
     controller.signal.addEventListener("abort", () => run.stop(), {
@@ -151,11 +159,11 @@ try {
   } else
     outcome = await runInteractive(nativeTask, workspace.cwd, {
       emit,
-      approval,
+      approval: task.contextImport ? { ask: async () => ({ allow: false }) } : approval,
       signal: controller.signal,
-      mcp,
-      sharedMcp: config.sharedMcp || {},
-      receiveFollowUp: ["codex", "claude"].includes(task.provider)
+      mcp: task.contextImport ? undefined : mcp,
+      sharedMcp: task.contextImport ? {} : config.sharedMcp || {},
+      receiveFollowUp: !task.contextImport && ["codex", "claude"].includes(task.provider)
         ? () => {
             const request = store.take("native-queue-request:" + id);
             if (!request || Date.now() >= request.expires) return null;
@@ -171,41 +179,49 @@ try {
           }
         : undefined,
     });
-  const authored = store.get("checkpoint:" + task.conversationId) || {},
-    events = store.taskEvents(id);
-  const checkpoint = {
-    ...authored,
-    version: 2,
-    lastRun: {
-      id,
-      provider: task.provider,
-      status: outcome.status,
+  if (task.contextImport) {
+    emit({
+      type: "status",
+      ...outcome,
       nativeId: outcome.nativeId || workerNativeId,
-      summary: finalText(events).slice(-12000),
-    },
-    revision: workspaceRevision(workspace.cwd),
-    updated: Date.now(),
-    toolReceipts: events
-      .map((r) => r.event)
-      .filter((e) =>
-        [
-          "tool-result",
-          "git-result",
-          "artifact",
-          "deploy-receipt",
-          "repository-workspace",
-        ].includes(e.type),
-      )
-      .slice(-12)
-      .map((e) => ({ ...e, ...(e.text ? { text: e.text.slice(-1500) } : {}) })),
-  };
-  store.set("checkpoint:" + task.conversationId, checkpoint);
-  emit({ type: "checkpoint", checkpoint });
-  emit({
-    type: "status",
-    ...outcome,
-    nativeId: outcome.nativeId || workerNativeId,
-  });
+    });
+  } else {
+    const authored = store.get("checkpoint:" + task.conversationId) || {},
+      events = store.taskEvents(id);
+    const checkpoint = {
+      ...authored,
+      version: 2,
+      lastRun: {
+        id,
+        provider: task.provider,
+        status: outcome.status,
+        nativeId: outcome.nativeId || workerNativeId,
+        summary: finalText(events).slice(-12000),
+      },
+      revision: workspaceRevision(workspace.cwd),
+      updated: Date.now(),
+      toolReceipts: events
+        .map((r) => r.event)
+        .filter((e) =>
+          [
+            "tool-result",
+            "git-result",
+            "artifact",
+            "deploy-receipt",
+            "repository-workspace",
+          ].includes(e.type),
+        )
+        .slice(-12)
+        .map((e) => ({ ...e, ...(e.text ? { text: e.text.slice(-1500) } : {}) })),
+    };
+    store.set("checkpoint:" + task.conversationId, checkpoint);
+    emit({ type: "checkpoint", checkpoint });
+    emit({
+      type: "status",
+      ...outcome,
+      nativeId: outcome.nativeId || workerNativeId,
+    });
+  }
 } catch (error) {
   emit({ type: "error", text: error.message });
   emit({

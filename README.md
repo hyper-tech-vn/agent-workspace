@@ -61,9 +61,9 @@ skill roots, MCP configuration and provider limitations.
 
 ## Permissions and themes
 
-New conversations default to Full access under the runner account. Choose Edit workspace for the native provider’s workspace and approval controls or Read / plan for read-only work. You can select permissions for the next turn while a task is running. Finish or stop the current turn and send a follow-up to apply the selected permissions. Full access does not grant OS privileges or bypass authentication, configured read-only repositories, protected worktree operations, deployment intent or production release gates. Provider permissions are not equivalent OS sandboxes; use a separate account/container for untrusted code.
+New conversations default to Full access under the runner account. Choose Edit workspace for the native provider’s workspace and approval controls or Read / plan for read-only work. You can select permissions for the next turn while a task is running. Finish the current turn and send a follow-up, or use **Stop and continue with selected permissions** to start a checkpoint-based continuation. Full access does not grant OS privileges or bypass authentication, configured read-only repositories, protected worktree operations, deployment intent or production release gates. Provider permissions are not equivalent OS sandboxes; use a separate account/container for untrusted code.
 
-A conversation keeps its runner and repository; you can apply new permissions or switch providers when you send a follow-up after the current run stops. The workspace transfers the task goal and visible context; returning to a provider resumes its own native session and adds the intervening work. A provider switch does not migrate hidden reasoning or grant new permissions. Neutral is the default appearance; optional Codex, Claude and Antigravity accents change colors only.
+Each conversation keeps its own provider, runner and repository. After the current turn stops, select **Change provider** to import the conversation context immediately. Returning to a provider resumes that conversation’s native session and adds intervening work. The import uses a restricted native turn, while regular messages use the conversation’s selected permissions. The provider palette applies to the active conversation.
 
 ## Remote deployment
 
