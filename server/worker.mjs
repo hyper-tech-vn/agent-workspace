@@ -69,6 +69,8 @@ heartbeat = setInterval(() => {
 for (const signal of ["SIGINT", "SIGTERM"])
   process.on(signal, () => controller.abort());
 try {
+  if (store.get("cancel:" + id)?.requested) controller.abort();
+  controller.signal.throwIfAborted();
   store.status(id, "running");
   emit({ type: "status", status: "running" });
   const projects = new Projects(config, store),
@@ -109,6 +111,9 @@ try {
   let prompt =
     prepared.prompt +
     "\n\nWorkspace contract: a plain folder has no Git features and authorized edits use its original files; never initialize Git or commit its files automatically. Each Git repository has one protected main worktree at workspace/<repo>/main and feature worktrees under workspace/<repo>/features/. Edit only this task feature worktrees. Use repository_catalog and repository_context to inspect connected repositories and current architecture. Open repository_workspace before editing a related repository; use its own instructions, tests and PR. The protected main folder tracks each repository configured base branch, which may have another name. Interpret merge main into feature as origin/<configured-base> → this feature; merge feature into main means a feature → configured-base PR with passing checks and normal review gates. If the user says only merge main and direction is unclear, inspect task intent and ask for the direction before mutating Git. Push means push this feature normally, never main or force. Cleanup means remove only an inactive clean feature whose exact HEAD is verified merged; preserve main, unrelated work and unmerged changes. Main updates are fast-forward only. Use the brain MCP task_context/checkpoint tools to recover full history. When the owner must choose between options or explicitly authorize an action, call the Brain ask_user tool with a question and concrete choices. Wait for their answer instead of writing a list of choices in chat. Keep any existing external approval gates. Save a structured checkpoint before stopping. Publish output images/files with publish_artifact so the owner can preview/download them. Use git_status/git_plan/git_apply for reviewed Git operations; never force-push or delete main.";
+  if (process.env.WORKSPACE_PREVIEW === "1")
+    prompt +=
+      "\n\nFor a request to run the app, check the UI or take a screenshot, use this conversation's current feature workspace and the project's documented QA entry point. Run app and browser together with with-preview http://127.0.0.1:PORT/health APP [ARGS...] -- SCRIPT [ARGS...]. Use a loopback-only listener and isolated QA credentials/data where needed. The script should use playwright-cli to open the preview, assert the requested UI behavior, save a screenshot in the conversation workspace and close the browser. Publish the screenshot using publish_artifact. State which workflow and viewport you actually checked. Do not use production data as a fallback, start the daily verification workflow, or deploy unless explicitly requested.";
   if (attachments.length)
     prompt +=
       "\nUser attachments (read only the supplied files):\n" +

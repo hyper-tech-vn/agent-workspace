@@ -245,15 +245,18 @@ function pump() {
 async function alive(id) {
   const row = store.get("worker-start:" + id),
     heartbeat = store.get("worker-heartbeat:" + id);
-  if (!row || heartbeat?.finished) return false;
+  if (heartbeat?.finished) return false;
+  if (!row && !config.jobStatusTracksPending) return false;
   if (config.jobLauncher) {
     const result = await exec(config.jobLauncher[0], [
       ...config.jobLauncher.slice(1),
       "status",
       id,
-    ]).catch(() => null);
+    ], { timeout: 10000 }).catch(() => null);
+    if (!result && config.jobStatusTracksPending) return null;
     return result?.stdout.trim() === "active";
   }
+  if (!row) return false;
   try {
     process.kill(row.pid, 0);
     if (process.platform === "linux") {
@@ -436,7 +439,7 @@ async function recover() {
     for (const task of store.tasks()) {
       if (!["queued", "running", "waiting-approval"].includes(task.status))
         continue;
-      if (await alive(task.id)) continue;
+      if (await alive(task.id) !== false) continue;
       if (task.status === "queued" && !store.get("worker-start:" + task.id)) {
         const attempt = store.get("worker-launch:" + task.id);
         if (!attempt) {

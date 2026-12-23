@@ -1,0 +1,133 @@
+# Use a dedicated namespace per owner. Before applying, pin both IMAGE values
+# to the same digest, set the HTTPS hub, and review the API/DNS egress policy.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: workspace-runner
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: workspace-coordinator, namespace: workspace-runner}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: workspace-worker, namespace: workspace-runner}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: workspace-job-launcher, namespace: workspace-runner}
+rules:
+- apiGroups: [batch]
+  resources: [jobs]
+  verbs: [create, get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: workspace-job-launcher, namespace: workspace-runner}
+subjects:
+- {kind: ServiceAccount, name: workspace-coordinator, namespace: workspace-runner}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: workspace-job-launcher
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: workspace-runner-state, namespace: workspace-runner}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 10Gi}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: workspace-runner, namespace: workspace-runner}
+spec:
+  hard:
+    pods: "3"
+    count/jobs.batch: "60"
+    requests.cpu: "600m"
+    requests.memory: "1280Mi"
+    limits.cpu: "4500m"
+    limits.memory: "6400Mi"
+    persistentvolumeclaims: "1"
+    requests.storage: "10Gi"
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: workspace-runner, namespace: workspace-runner}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: kube-system}
+      podSelector:
+        matchLabels: {k8s-app: kube-dns}
+    ports:
+    - {protocol: UDP, port: 53}
+    - {protocol: TCP, port: 53}
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except: [10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+    ports:
+    - {protocol: TCP, port: 443}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: workspace-coordinator, namespace: workspace-runner}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: workspace-coordinator}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: workspace-coordinator}
+    spec:
+      serviceAccountName: workspace-coordinator
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+      - name: coordinator
+        image: 'YOUR_REGISTRY/agent-workspace-runner@sha256:REPLACE_WITH_DIGEST'
+        args:
+        - /bin/sh
+        - -ec
+        - |
+          umask 077
+          mkdir -p /data/home /data/state /data/workspace
+          cat >/tmp/runner.json <<'JSON'
+          {"protocol":"interactive","maxJobs":2,"projects":[],"connectionRoots":["/data/workspace"],"workspaces":"/data/workspaces","jobLauncher":["node","/app/launch.mjs"],"jobStatusTracksPending":true}
+          JSON
+          exec node /app/server/runner.mjs --hub "$WORKSPACE_HUB" --name "Kubernetes runner" --workspace /data/workspace --state /data/state --config /tmp/runner.json
+        env:
+        - {name: WORKSPACE_HUB, value: 'https://workspace.example.org'}
+        - {name: RUNNER_IMAGE, value: 'YOUR_REGISTRY/agent-workspace-runner@sha256:REPLACE_WITH_DIGEST'}
+        - name: RUNNER_NAMESPACE
+          valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+        resources:
+          requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 64Mi}
+          limits: {cpu: 500m, memory: 256Mi, ephemeral-storage: 256Mi}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        volumeMounts:
+        - {name: workspace, mountPath: /data}
+        - {name: tmp, mountPath: /tmp}
+      volumes:
+      - name: workspace
+        persistentVolumeClaim: {claimName: workspace-runner-state}
+      - name: tmp
+        emptyDir: {sizeLimit: 64Mi}
