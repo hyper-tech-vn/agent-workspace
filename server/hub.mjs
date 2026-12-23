@@ -157,17 +157,21 @@ function limit(key, max = 10) {
   }
   return ++row.count <= max;
 }
+const preLaunchRejections = new Set([
+  "Runner job quota reached",
+  "Prior run must stop; uncertain work requires explicit checkpoint recovery",
+]);
 function dispatch(task) {
   const runner = runners.get(task.runner);
   if (!runner) return;
-  // Older runners rejected capacity conflicts before recording the turn locally.
+  // Rebuild history only for turns rejected before the runner recorded them.
   const rejectedTurns = [];
   for (let prior = store.task(task.previous); prior; prior = store.task(prior.previous)) {
-    if (prior.status !== "failed" || prior.nativeId || prior.runner !== task.runner)
+    if (prior.status !== "failed" || prior.nativeId || prior.runner !== task.runner || !owns(prior, runner.owner))
       break;
     const events = store.taskEvents(prior.id);
     if (events.length !== 1 || events[0].event.type !== "error" ||
-        events[0].event.text !== "Runner job quota reached") break;
+        !preLaunchRejections.has(events[0].event.text)) break;
     rejectedTurns.unshift(prior);
   }
   send(runner.socket, { type: "task", task, rejectedTurns });

@@ -324,13 +324,15 @@ async function execute(task, rejectedTurns) {
   for (const rejected of rejectedTurns || []) {
     if (store.task(rejected.id)) continue;
     try {
-      store.add(rejected, "failed");
+      store.add({ ...rejected, rejectedBeforeLaunch: true }, "failed");
     } catch {
       break;
     }
   }
   if (task.previous) {
-    const previous = store.task(task.previous);
+    let previous = store.task(task.previous);
+    while (previous?.rejectedBeforeLaunch && previous.previous)
+      previous = store.task(previous.previous);
     if (previous?.status === "cancelled" &&
         store.get("worker-start:" + previous.id) &&
         !store.get("worker-heartbeat:" + previous.id)?.finished &&
