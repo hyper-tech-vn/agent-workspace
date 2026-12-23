@@ -340,7 +340,7 @@ async function execute(task, rejectedTurns) {
     if (previous?.status === "cancelled" &&
         store.get("worker-start:" + previous.id) &&
         !store.get("worker-heartbeat:" + previous.id)?.finished &&
-        await alive(previous.id))
+        await alive(previous.id) !== false)
       return; // The hub retries the queued dispatch after the prior process exits.
 
     if (
