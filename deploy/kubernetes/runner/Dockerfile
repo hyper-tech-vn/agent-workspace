@@ -17,4 +17,4 @@ COPY deploy/kubernetes/runner/with-preview.mjs /usr/local/bin/with-preview
 RUN node "$(npm root -g)/@anthropic-ai/claude-code/install.cjs" \
     && chmod 0755 /usr/local/bin/with-preview && codex --version && claude --version
 USER node
-ENV HOME=/data/home
+ENV HOME=/data/home PLAYWRIGHT_MCP_BROWSER=chromium
