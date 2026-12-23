@@ -14,12 +14,12 @@ import { promisify } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 const exec = promisify(execFile);
 export const idPattern = /^[a-z0-9][a-z0-9-]{0,63}$/;
-export async function git(cwd, args) {
+export async function git(cwd, args, timeout = 60000) {
   const { stdout } = await exec(
     "git",
     ["--no-optional-locks", "-C", cwd, ...args],
     {
-      timeout: 60000,
+      timeout,
       maxBuffer: 512 * 1024,
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat" },
     },
@@ -232,13 +232,19 @@ export class Projects {
     const branch = "brain/" + root,
       cwd = join(p.folder, "features", root);
     await mkdir(join(p.folder, "features"), { recursive: true, mode: 0o700 });
+    const base = p.project.baseBranch || "main";
+    const upstream = "refs/remotes/origin/" + base;
+    const fetched = await git(p.repo, [
+      "fetch", "--no-tags", "--no-write-fetch-head", "origin",
+      "refs/heads/" + base + ":" + upstream,
+    ], 12000).then(() => true, () => false);
     await git(p.repo, [
       "worktree",
       "add",
       "-b",
       branch,
       cwd,
-      p.project.baseBranch || "main",
+      fetched ? upstream : base,
     ]);
     const common = resolve(
         p.repo,

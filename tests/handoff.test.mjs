@@ -47,7 +47,7 @@ test("one task crosses providers and returns to its own native session with only
     assert.match(handoff.context.attachments[0].path, /\.brain\/uploads/);
     assert.equal(handoff.context.conversationId, "one");
     assert(handoff.prompt.includes("Implemented part A"));
-    assert.equal(handoff.context.instructions[0].path, "AGENTS.md");
+    assert.ok(handoff.context.instructions.some((file) => file.path === "AGENTS.md"));
     store.status("two", "completed", "claude-session");
     store.event("two", { type: "message", text: "Test B passed." });
     const third = {

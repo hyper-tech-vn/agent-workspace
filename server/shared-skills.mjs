@@ -4,15 +4,13 @@ import { readdir, realpath, stat, readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { parse } from "yaml";
 /** Read only SKILL.md under explicit roots. No copies or provider config rewrites. */
-export async function sharedSkills(
-  cwd,
-  roots = [join(homedir(), ".agents", "skills")],
-) {
+export async function sharedSkills(cwd, roots = [join(homedir(), ".agents", "skills")]) {
   const items = [],
     seen = new Set();
   let errors = 0,
     truncated = false;
-  for (const root of [join(cwd, ".agents", "skills"), ...roots].slice(0, 12)) {
+  const userRoots = process.env.CODEX_HOME ? [join(process.env.CODEX_HOME, "skills")] : [];
+  for (const root of [join(cwd, ".agents", "skills"), ...roots.slice(0, 12), ...userRoots]) {
     let base, entries;
     try {
       base = await realpath(resolve(cwd, root));
@@ -32,7 +30,6 @@ export async function sharedSkills(
           rel = relative(base, path);
         if (rel.startsWith("..") || isAbsolute(rel))
           throw Error("Outside root");
-        if (seen.has(path)) continue;
         const size = await stat(path);
         if (!size.isFile() || size.size > 32000) throw Error("Skill size");
         const body = await readFile(path, "utf8"),
@@ -46,7 +43,8 @@ export async function sharedSkills(
           data.description.length > 1024
         )
           throw Error("Metadata");
-        seen.add(path);
+        if (seen.has(data.name)) continue;
+        seen.add(data.name);
         items.push({
           name: data.name,
           description: data.description,

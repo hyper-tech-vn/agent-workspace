@@ -26,6 +26,7 @@ import { Store } from "./store.mjs";
 import { HubExtra } from "./hub-extra.mjs";
 import { OidcLogin } from "./oidc-login.mjs";
 import { auditApiResponse, auditSession } from "./session-audit.mjs";
+import { deploymentRequested } from "./deployment-intent.mjs";
 
 process.umask(0o077);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -412,7 +413,7 @@ const server = createServer(async (req, res) => {
           old.provider !== data.provider ||
           old.runner !== data.runner ||
           old.mode !== data.mode ||
-          Boolean(old.deploy) !== (data.deploy === true) ||
+          Boolean(old.autoDeploy ?? old.deploy) !== (data.deploy === true) ||
           (old.previous || null) !== (data.previous || null) ||
           (old.project || null) !== (data.project || null) ||
           JSON.stringify((old.files || []).map((f) => f.id)) !==
@@ -453,7 +454,7 @@ const server = createServer(async (req, res) => {
       if (previous && data.project && data.project !== previous.project)
         return json(res, 409, { error: "A conversation keeps its repository" });
       if (
-        data.deploy &&
+        deploymentRequested({ ...data, contextImport }) &&
         (!runner.projects?.some((p) => p.id === project && p.deploy) ||
           !editableMode(data.mode))
       )
@@ -471,7 +472,8 @@ const server = createServer(async (req, res) => {
         owner: actor,
         ...(contextImport ? { contextImport: true } : {}),
         project,
-        deploy: data.deploy === true,
+        deploy: deploymentRequested({ ...data, contextImport }),
+        autoDeploy: data.deploy === true,
         recover: data.recover === true,
         files,
         prompt: data.prompt,

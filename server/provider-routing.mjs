@@ -100,6 +100,7 @@ export function continueAfterQuota(store, task, runner) {
     project: task.project,
     mode: task.mode,
     deploy: task.deploy === true,
+    autoDeploy: task.autoDeploy ?? task.deploy === true,
     files: task.files || [],
     previous: task.id,
     provider: next,

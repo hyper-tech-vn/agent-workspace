@@ -1,3 +1,5 @@
+import { deploymentRequested } from "../deployment-intent.mjs";
+
 // These task-scoped tools enforce their own file, repository and delivery bounds.
 // External MCP servers and native filesystem/command permission requests still need review.
 const scoped = new Set([
@@ -18,7 +20,7 @@ const scoped = new Set([
 export function preapprovedTaskTool(name, task) {
   if (name === "deploy_start")
     return (
-      task.deploy === true &&
+      deploymentRequested(task) &&
       ["workspace-write", "full-access"].includes(task.mode)
     );
   if (

@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { Store } from "./store.mjs";
 import { Projects } from "./projects.mjs";
 import { prepareTurn, finalText, workspaceRevision } from "./task-context.mjs";
+import { deploymentRequested } from "./deployment-intent.mjs";
 import { ApprovalQueue } from "./approvals.mjs";
 import { runInteractive } from "./interactive-providers.mjs";
 import { runNative } from "./providers.mjs";
@@ -117,17 +118,20 @@ try {
         )
         .join("\n");
   const project = task.project ? projects.project(task.project) : null;
-  if (task.deploy) {
+  if (deploymentRequested(task)) {
     if (!project?.deploy)
       throw Error(
         "Deploy was requested but this project has no trusted deployment profile",
       );
     prompt +=
-      "\n\nDEPLOY WHEN FINISHED: ON. After implementing, run the required tests, push the feature branch, use the normal PR/release pipeline, preserve enforced reviewer/environment gates, monitor the exact commit/image and verify production. If a gate needs a human, leave the task waiting with its exact URL; never bypass or report it deployed. Trusted project deployment instructions:\n" +
+      ((task.autoDeploy ?? task.deploy) ? "\n\nAutomatic deployment after implementation is enabled." : "\n\nThe current user turn explicitly requests deployment.") +
+      " Use the existing release workflow for the requested environment and scope. Check the published base, current runtime, dirty changes, and prior receipts before choosing the target or publishing. Preserve reviewer/environment gates. Reuse completed checks for unchanged source; use the normal CI gate and do not launch duplicate heavy verification. Follow the exact revision/pipeline through rollout and verify the requested behavior. Use deploy_status with the exact GitHub run and source for a project without an adapter. Report real blockers with their URLs; a completed reply or successful build is not proof of rollout. Trusted project deployment instructions:\n" +
       project.deploy;
   } else
     prompt +=
-      "\n\nDEPLOY WHEN FINISHED: OFF. Stop after implementation and validation; do not automatically push, merge or deploy. Prepare a clear result and wait for a subsequent explicit request.";
+      "\n\nAutomatic deployment after implementation is disabled. Do not publish or deploy unprompted. An explicit user instruction to publish or deploy still uses the configured project's normal release workflow and its existing gates. Follow the user's actual scope and target.";
+  if (project?.deploy && !deploymentRequested(task))
+    prompt += "\nTrusted project release workflow, for an explicit user request only:\n" + project.deploy;
   if (store.get("cancel:" + id)?.requested) controller.abort();
   controller.signal.throwIfAborted();
   const approval = new ApprovalQueue(store, id, emit, controller.signal);
