@@ -30,6 +30,7 @@ const covered = (path) => layout.claims.some(({ path: root, readOnly }) =>
 if (
   !Number.isInteger(layout.uid) || layout.uid < 999 || layout.uid > 65535 ||
   !Number.isInteger(layout.gid) || layout.gid < 1 || layout.gid > 65535 ||
+  (layout.applyFsGroup !== undefined && typeof layout.applyFsGroup !== "boolean") ||
   !absolutePath(layout.state) || !absolutePath(layout.home) ||
   !Array.isArray(layout.claims) || layout.claims.length < 1 || layout.claims.length > 10 ||
   layout.claims.some(({ name, claim, path, readOnly }) =>
@@ -124,7 +125,9 @@ if (action === "start") {
           terminationGracePeriodSeconds: 20,
           securityContext: {
             runAsNonRoot: true, runAsUser: layout.uid, runAsGroup: layout.gid,
-            fsGroup: layout.gid, fsGroupChangePolicy: "OnRootMismatch",
+            ...(layout.applyFsGroup === false ? {} : {
+              fsGroup: layout.gid, fsGroupChangePolicy: "OnRootMismatch",
+            }),
             seccompProfile: { type: "RuntimeDefault" },
           },
           containers: [worker],
