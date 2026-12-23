@@ -951,7 +951,7 @@ function render() {
   if (running && !nativeQueue) submit.hidden = true;
   const queueItems = nativeQueue ? task.nativeQueueItems || [] : [];
   const changeQueue = async (item, action, values = {}) => {
-    await post("native-follow-up", {
+    const receipt = await post("native-follow-up", {
       id: task.id,
       requestId: crypto.randomUUID(),
       queuedSubmissionId: item.id,
@@ -959,6 +959,7 @@ function render() {
       ...values,
     });
     await sync();
+    return receipt;
   };
   const queueList = queueItems.length
     ? el(
@@ -973,7 +974,11 @@ function render() {
             for (const control of controls) control.disabled = true;
             itemError.textContent = "";
             try {
-              await changeQueue(item, action, values);
+              const receipt = await changeQueue(item, action, values);
+              if (receipt.steered === false) {
+                itemError.textContent = "Codex returned the message to the queue.";
+                return false;
+              }
               return true;
             } catch (error) {
               itemError.textContent = error.message;
@@ -983,6 +988,10 @@ function render() {
             }
           };
           if (task.provider === "codex") {
+            if (item.editable)
+              actions.append(button("Steer", () => sendAction("steer"), {
+                title: "Send this message to the active Codex turn",
+              }));
             if (item.editable) actions.append(button("Edit", () => {
               const editor = el("textarea", { "aria-label": "Edit queued message", rows: "4" });
               editor.value = item.prompt;

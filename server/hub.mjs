@@ -544,7 +544,7 @@ const server = createServer(async (req, res) => {
         return json(res, 404, { error: "Task not found" });
       if (
         !/^[0-9a-f-]{36}$/i.test(requestId) ||
-        !["add", "edit", "remove", "move"].includes(action) ||
+        !["add", "edit", "remove", "move", "steer"].includes(action) ||
         (["add", "edit"].includes(action) &&
           (typeof prompt !== "string" ||
             !prompt.trim() ||

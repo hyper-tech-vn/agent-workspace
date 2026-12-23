@@ -488,11 +488,15 @@ async function queueNativeFollowUp({
     })
   )
     throw Error("A follow-up is already being sent to the native provider");
-  while (Date.now() < expires + 12000) {
+  const receiptDeadline = expires + (action === "steer" ? 26000 : 12000);
+  while (Date.now() < receiptDeadline) {
     const receipt = store.take(receiptKey);
     if (receipt) {
       if (receipt.error) throw Error(receipt.error);
-      return { queuedSubmissionId: receipt.queuedSubmissionId };
+      return {
+        queuedSubmissionId: receipt.queuedSubmissionId,
+        ...(typeof receipt.steered === "boolean" ? { steered: receipt.steered } : {}),
+      };
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
