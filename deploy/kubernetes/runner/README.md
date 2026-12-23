@@ -60,3 +60,11 @@ workspace checkpoint before decommissioning the original. Keep the previous
 runner/state available and never allow both coordinators to use the same identity
 or SQLite files. A rollback pauses the new coordinator, re-enables the previous
 one through the delivery workflow and preserves both PVCs.
+
+For an existing runner, set `RUNNER_WORKER_LAYOUT` on the coordinator to a
+read-only JSON configuration file. Supply `uid`, `gid`, `state`, `home` and a
+`claims` array with `name`, `claim`, `path` and optional `readOnly` per mount.
+Mount the same claims at the same absolute paths on the coordinator. Preserve
+the original runner state path, workspace root and Git common directories.
+Use a separate owner-only home for new CLI login. Keep the old coordinator
+stopped while the pod uses its SQLite database or runner identity.
