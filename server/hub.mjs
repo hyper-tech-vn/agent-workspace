@@ -159,7 +159,18 @@ function limit(key, max = 10) {
 }
 function dispatch(task) {
   const runner = runners.get(task.runner);
-  if (runner) send(runner.socket, { type: "task", task });
+  if (!runner) return;
+  // Older runners rejected capacity conflicts before recording the turn locally.
+  const rejectedTurns = [];
+  for (let prior = store.task(task.previous); prior; prior = store.task(prior.previous)) {
+    if (prior.status !== "failed" || prior.nativeId || prior.runner !== task.runner)
+      break;
+    const events = store.taskEvents(prior.id);
+    if (events.length !== 1 || events[0].event.type !== "error" ||
+        events[0].event.text !== "Runner job quota reached") break;
+    rejectedTurns.unshift(prior);
+  }
+  send(runner.socket, { type: "task", task, rejectedTurns });
 }
 const extra = new HubExtra({
   state: stateDirectory,

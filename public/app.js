@@ -48,6 +48,7 @@ let syncRetryTimer,
   nextSyncAt = 0;
 let agentDetailsOpen = false;
 const drafts = new Map();
+const permissionDrafts = new Map();
 const fileDrafts = new Map();
 let selectedFiles = [],
   recoveryRequested = false;
@@ -720,10 +721,13 @@ function render() {
       ["workspace-write", "Edit workspace"],
       ["full-access", "Full access"],
     ],
-    oldMode ?? task?.mode ?? "workspace-write",
+    oldMode ?? permissionDrafts.get(state.selected) ?? task?.mode ?? "full-access",
   );
   mode.id = "mode";
   mode.dataset.chat = state.selected || "";
+  mode.addEventListener("change", () => {
+    if (state.selected) permissionDrafts.set(state.selected, mode.value);
+  });
   const updateDeploy = () => {
     const profile = state.runners
       .find((r) => r.id === runner.value)
@@ -746,9 +750,6 @@ function render() {
   if (task) {
     runner.disabled = true;
     provider.disabled =
-      state.busy ||
-      !["completed", "failed", "cancelled", "uncertain"].includes(task.status);
-    mode.disabled =
       state.busy ||
       !["completed", "failed", "cancelled", "uncertain"].includes(task.status);
   }
@@ -843,8 +844,15 @@ function render() {
     );
   const sendBlocked = submit.disabled;
   const updateSubmit = () => {
-    submit.disabled = sendBlocked || !prompt.value.trim();
+    const newPermissions = fixedDeployIntent && mode.value !== task.mode;
+    submit.disabled = sendBlocked || newPermissions || !prompt.value.trim();
+    const label = newPermissions
+      ? "Send with selected permissions after the current turn ends"
+      : sendLabel;
+    submit.title = label;
+    submit.setAttribute("aria-label", state.busy ? "Sending task" : label);
   };
+  mode.addEventListener("change", updateSubmit);
   prompt.addEventListener("input", updateSubmit);
   prompt.addEventListener("keydown", (event) => {
     if (
@@ -1115,7 +1123,7 @@ function render() {
       ...[
         ["Machine", runner],
         ["Repository", project],
-        ["Permissions", mode],
+        [fixedDeployIntent ? "Permissions for next turn" : "Permissions", mode],
       ].map(([label, control]) =>
         el("label", control === runner && state.runners.filter(r => r.online).length <= 1 ? { hidden: "" } : {}, el("span", {}, label), control),
       ),
@@ -1134,6 +1142,14 @@ function render() {
           })
         : null,
     ),
+    fixedDeployIntent
+      ? el(
+          "p",
+          { class: "workspace-lock-note" },
+          "Current turn: " + [...mode.options].find((option) => option.value === task.mode)?.textContent +
+            ". Finish or stop this turn, then send with the selected permissions.",
+        )
+      : null,
     task
       ? el(
           "p",
